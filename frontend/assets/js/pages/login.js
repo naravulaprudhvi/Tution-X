@@ -10,6 +10,7 @@ import { doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase
 const el = (id) => document.getElementById(id);
 
 let authCheckInFlight = false;
+let signInInFlight = false;
 
 function setFeedback(text, isSuccess = false) {
   const node = el("msg");
@@ -39,7 +40,8 @@ async function isAuthEmulatorReachable() {
 }
 
 async function mapSignInError(err) {
-  const code = err?.code || "";
+  const code = err?.code || "unknown";
+  console.warn("[TutionX Auth] Sign-in failed", { code, isLocalEmulator });
   if (code.startsWith("auth/api-key-not-valid") || code === "auth/invalid-api-key") {
     return "Firebase web configuration is invalid for this environment. Update frontend/assets/js/firebase-config.js with your production Firebase config.";
   }
@@ -69,10 +71,10 @@ async function mapSignInError(err) {
   if (code === "auth/user-not-found") {
     return "No account found for this email or username. Contact your teacher.";
   }
-  if (code === "auth/wrong-password") {
-    return "Incorrect password. Check your password and try again.";
+  if (code === "auth/wrong-password" || code === "auth/invalid-credential") {
+    return "Incorrect email or password. Check both and try again.";
   }
-  return "Incorrect email/username or password. Check both and try again.";
+  return "Sign-in failed. Check your credentials and try again.";
 }
 
 async function verifyActiveProfileAndRole(user) {
@@ -82,6 +84,13 @@ async function verifyActiveProfileAndRole(user) {
     return { ok: false, reason: "This account is not provisioned by a teacher. Contact your teacher." };
   }
   const snap = await getDoc(doc(db, "users", user.uid));
+  console.info("[TutionX Auth] Role/profile check", {
+    uid: user.uid,
+    claimRole: role || null,
+    profileFound: snap.exists(),
+    profileRole: snap.exists() ? snap.data().role : null,
+    active: snap.exists() ? snap.data().active === true : false
+  });
   if (!snap.exists()) {
     return { ok: false, reason: "Account profile is missing. Contact your teacher." };
   }
@@ -98,6 +107,7 @@ onAuthStateChanged(auth, async (user) => {
   try {
     const check = await verifyActiveProfileAndRole(user);
     if (check.ok) {
+      console.info("[TutionX Auth] Navigating to dashboard.html", { role: check.role });
       location.href = "dashboard.html";
       return;
     }
@@ -120,6 +130,7 @@ onAuthStateChanged(auth, async (user) => {
 
 el("login-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (signInInFlight) return;
   setFeedback("");
   const identifier = el("em").value;
   const password = el("pw").value;
@@ -134,16 +145,21 @@ el("login-form")?.addEventListener("submit", async (e) => {
     return;
   }
 
+  signInInFlight = true;
   const btn = el("go");
   btn.disabled = true;
   btn.textContent = "Signing in...";
+  console.info("[TutionX Auth] Sign-in start", { isLocalEmulator, hasAtSymbol: resolvedEmail.includes("@") });
 
   try {
-    await signInWithEmailAndPassword(auth, resolvedEmail, password);
+    const cred = await signInWithEmailAndPassword(auth, resolvedEmail, password);
+    console.info("[TutionX Auth] Firebase Auth succeeded", { uid: cred.user?.uid });
   } catch (err) {
     setFeedback(await mapSignInError(err));
     btn.disabled = false;
     btn.textContent = "Sign in";
+  } finally {
+    signInInFlight = false;
   }
 });
 
