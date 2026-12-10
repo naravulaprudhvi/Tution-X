@@ -297,8 +297,12 @@ async function createPaymentOrder(req, body) {
   if (!fee) throw new AppError(404, "not-found", "Fee record not found.");
   if (fee.student_uid !== uid) throw new AppError(403, "permission-denied", "You can only pay your own fee records.");
   if (fee.status === "paid") throw new AppError(409, "already-exists", "This fee is already paid.");
+  if (fee.status === "refunded") throw new AppError(409, "failed-precondition", "This fee has already been refunded.");
 
   const amountPaise = Number(fee.amount_paise);
+  if (!Number.isInteger(amountPaise) || amountPaise < 100) {
+    throw new AppError(400, "invalid-argument", "Fee amount must be at least Rs 1 (100 paise).");
+  }
   const authHeader = "Basic " + Buffer.from(`${config.RAZORPAY_KEY_ID}:${config.RAZORPAY_KEY_SECRET}`).toString("base64");
   const resp = await fetch("https://api.razorpay.com/v1/orders", {
     method: "POST",
@@ -310,7 +314,11 @@ async function createPaymentOrder(req, body) {
       notes: {feeId, studentUid: uid}
     })
   });
-  if (!resp.ok) throw new AppError(500, "internal", "Could not initiate Razorpay order.");
+  if (!resp.ok) {
+    const errBody = await resp.json().catch(() => ({}));
+    console.error("Razorpay order creation failed:", resp.status, errBody?.error?.code || "");
+    throw new AppError(502, "upstream-error", errBody?.error?.description || "Could not initiate Razorpay order.");
+  }
 
   const order = await resp.json();
   await supabase.from("fee_records").update({razorpay_order_id: order.id}).eq("id", feeId);
@@ -338,25 +346,55 @@ async function verifyPayment(req, body) {
   }
 
   const supabase = getSupabaseAdmin();
-  const {data: fee} = await supabase.from("fee_records").select("id, student_uid").eq("id", feeId).maybeSingle();
+  const {data: fee} = await supabase.from("fee_records").select("*").eq("id", String(feeId).trim()).maybeSingle();
   if (!fee) throw new AppError(404, "not-found", "Fee record not found.");
   if (fee.student_uid !== uid) throw new AppError(403, "permission-denied", "You can only verify your own fee records.");
 
+  const cleanOrderId = String(razorpayOrderId).trim();
+  const cleanPaymentId = String(razorpayPaymentId).trim();
+  if (fee.razorpay_order_id && fee.razorpay_order_id !== cleanOrderId) {
+    throw new AppError(400, "failed-precondition", "Order ID does not match this fee record.");
+  }
+
   const expectedSig = crypto
     .createHmac("sha256", config.RAZORPAY_KEY_SECRET)
-    .update(`${String(razorpayOrderId).trim()}|${String(razorpayPaymentId).trim()}`)
+    .update(`${cleanOrderId}|${cleanPaymentId}`)
     .digest("hex");
 
   if (!timingSafeHexEqual(razorpaySignature, expectedSig)) {
     throw new AppError(403, "permission-denied", "Payment signature verification failed.");
   }
 
+  let expectedAmountPaise = null;
+  let expectedCurrency = null;
+  if (config.RAZORPAY_KEY_ID) {
+    const authHeader = "Basic " + Buffer.from(`${config.RAZORPAY_KEY_ID}:${config.RAZORPAY_KEY_SECRET}`).toString("base64");
+    const payResp = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(cleanPaymentId)}`, {
+      method: "GET",
+      headers: {Authorization: authHeader}
+    });
+    if (!payResp.ok) {
+      throw new AppError(502, "upstream-error", "Could not confirm payment status with Razorpay.");
+    }
+    const rzpPay = await payResp.json();
+    if (rzpPay.order_id && rzpPay.order_id !== cleanOrderId) {
+      throw new AppError(400, "failed-precondition", "Payment order mismatch detected.");
+    }
+    if (!["captured", "authorized"].includes(String(rzpPay.status || "").toLowerCase())) {
+      throw new AppError(400, "failed-precondition", `Payment status is ${rzpPay.status || "incomplete"} and cannot be marked paid.`);
+    }
+    expectedAmountPaise = Number(rzpPay.amount);
+    expectedCurrency = rzpPay.currency;
+  }
+
   return markFeePaidFromRazorpay({
-    feeId,
-    razorpayOrderId: String(razorpayOrderId).trim(),
-    razorpayPaymentId: String(razorpayPaymentId).trim(),
+    feeId: fee.id,
+    razorpayOrderId: cleanOrderId,
+    razorpayPaymentId: cleanPaymentId,
     source: "verifyPayment",
-    actorUid: uid
+    actorUid: uid,
+    expectedAmountPaise,
+    expectedCurrency
   });
 }
 

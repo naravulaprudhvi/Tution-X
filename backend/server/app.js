@@ -125,7 +125,12 @@ async function handleApiRequest(req, res) {
   }
 
   if (pathname === "/api/webhooks/razorpay") {
-    req.rawBody = Buffer.isBuffer(req.rawBody) ? req.rawBody : await readRawBody(req);
+    if (!Buffer.isBuffer(req.rawBody)) {
+      const streamBuf = await readRawBody(req);
+      if (streamBuf.length > 0) {
+        req.rawBody = streamBuf;
+      }
+    }
     await paymentsHandlers.razorpayWebhookHandler(req, res);
     return;
   }
@@ -160,6 +165,8 @@ async function handleApiRequest(req, res) {
       if (raw.length > 0) {
         const parsed = JSON.parse(raw.toString("utf8"));
         body = isPlainObject(parsed) && isPlainObject(parsed.data) ? parsed.data : parsed;
+      } else if (isPlainObject(req.body)) {
+        body = isPlainObject(req.body.data) ? req.body.data : req.body;
       }
     } catch {
       sendJson(res, 400, {ok: false, error: {code: "invalid-argument", message: "Malformed JSON request body."}});

@@ -21,18 +21,54 @@ const uiState = {
   statusFilter: "all",
   remTypeFilter: "all",
   fromDate: "",
-  toDate: ""
+  toDate: "",
+  paymentNotice: null // { kind: "ok" | "bad" | "info", text: string }
 };
 
+let paymentInFlight = false;
+
+export function clearPaymentNotice() {
+  uiState.paymentNotice = null;
+}
+
+export function getPaymentNoticeHtml() {
+  if (!uiState.paymentNotice) return "";
+  const cls =
+    uiState.paymentNotice.kind === "ok"
+      ? "border-success"
+      : uiState.paymentNotice.kind === "bad"
+        ? "border-danger"
+        : "";
+  return (
+    `<div class="panel mb-3 ${cls} d-flex justify-content-between align-items-center gap-2" role="status">` +
+    `<span class="small">${esc(uiState.paymentNotice.text)}</span>` +
+    `<button type="button" class="btn btn-outline-secondary btn-sm" id="dismiss-pay-notice">Dismiss</button>` +
+    `</div>`
+  );
+}
+
 export async function openRazorpayForFee(feeId, profile, onPaid, btn = null) {
+  if (paymentInFlight) {
+    toast("A payment checkout is already in progress.", "info");
+    return;
+  }
+  paymentInFlight = true;
   const origText = btn ? btn.textContent : "";
+  const restoreBtn = () => {
+    paymentInFlight = false;
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  };
+
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "Opening...";
+    btn.textContent = "Opening checkout...";
   }
 
   try {
-    const order = await callFn("createPaymentOrder", { feeId });
+    const order = await callFn("createPaymentOrder", {feeId});
     if (typeof window.Razorpay !== "function") {
       throw new Error("Razorpay Checkout script failed to load. Check your connection.");
     }
@@ -49,37 +85,54 @@ export async function openRazorpayForFee(feeId, profile, onPaid, btn = null) {
         email: profile?.email || "",
         contact: profile?.phoneNumber || profile?.guardianPhone || ""
       },
-      theme: { color: "#4f46e5" },
+      theme: {color: "#4f46e5"},
       handler: async (resp) => {
+        if (btn && btn.isConnected) {
+          btn.textContent = "Verifying...";
+        }
         try {
-          await callFn("verifyPayment", {
+          const ver = await callFn("verifyPayment", {
             feeId,
             razorpayOrderId: resp.razorpay_order_id,
             razorpayPaymentId: resp.razorpay_payment_id,
             razorpaySignature: resp.razorpay_signature
           });
+          uiState.paymentNotice = {
+            kind: "ok",
+            text: `Payment verified! Receipt ${ver.receiptNumber || ""} · Transaction ID ${ver.paymentId || resp.razorpay_payment_id}.`
+          };
           toast("Payment verified and receipt generated.", "ok");
+          paymentInFlight = false;
           if (onPaid) await onPaid();
         } catch (verErr) {
+          uiState.paymentNotice = {
+            kind: "bad",
+            text: verErr?.message || "Payment verification failed. Contact your teacher if debited."
+          };
           toast(verErr?.message || "Payment verification failed.", "bad");
+          restoreBtn();
+          if (onPaid) await onPaid();
         }
       },
       modal: {
         ondismiss: () => {
-          if (btn) {
-            btn.disabled = false;
-            btn.textContent = origText;
-          }
+          restoreBtn();
         }
       }
     });
+
+    rzp.on("payment.failed", (failResp) => {
+      const reason = failResp?.error?.description || failResp?.error?.reason || "Payment could not be completed.";
+      uiState.paymentNotice = {kind: "bad", text: `Payment failed: ${reason}`};
+      toast(`Payment failed: ${reason}`, "bad");
+      restoreBtn();
+    });
+
     rzp.open();
   } catch (err) {
+    uiState.paymentNotice = {kind: "bad", text: err?.message || "Could not start online payment."};
     toast(err?.message || "Could not start online payment.", "bad");
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = origText;
-    }
+    restoreBtn();
   }
 }
 
@@ -200,7 +253,7 @@ export const feesPage = {
             `<tr>` +
             `<td><code>${esc(p.receiptNumber || p.id)}</code></td>` +
             `${isTeacher ? `<td>${esc(p.studentName || p.studentUid)}</td>` : ""}` +
-            `<td>${esc(p.title || "Tuition Fee")}</td>` +
+            `<td>${esc(p.title || "Tuition Fee")}<div class="small text-muted">Txn: <code>${esc(p.razorpayPaymentId || p.id)}</code>${p.refund_status ? ` · <span class="pill warn">Refund: ${esc(p.refund_status)}</span>` : ""}</div></td>` +
             `<td>${esc(moneyInr(p))}</td>` +
             `<td>${esc(p.method || "razorpay")}</td>` +
             `<td>${esc(p.paidDate || fmtDate(p.paidAt))}</td>` +
@@ -264,6 +317,7 @@ export const feesPage = {
     }
 
     return `
+      ${getPaymentNoticeHtml()}
       ${statsHtml}
       <div class="mb-3">
         ${renderSegmentedTabs(
@@ -281,6 +335,11 @@ export const feesPage = {
   },
 
   wire({ role, profile }, navigate) {
+    el("dismiss-pay-notice")?.addEventListener("click", async () => {
+      clearPaymentNotice();
+      await navigate();
+    });
+
     document.querySelectorAll(".fee-tab").forEach((b) => {
       b.addEventListener("click", async () => {
         uiState.tab = b.dataset.tab;

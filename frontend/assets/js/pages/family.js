@@ -16,7 +16,7 @@ import {
   todayIso,
   toMs
 } from "../ui.js";
-import {openRazorpayForFee} from "./fees.js";
+import {clearPaymentNotice, getPaymentNoticeHtml, openRazorpayForFee} from "./fees.js";
 
 const uiState = {
   tab: "summary"
@@ -270,7 +270,7 @@ export const familyPage = {
             .map(
               (p) =>
                 `<div class="tx-action-row">` +
-                `<div><strong>${esc(p.title || "Tuition Fee")}</strong><div class="small text-muted">Receipt <code>${esc(p.receiptNumber || p.id)}</code> · ${esc(p.method || "razorpay")} · ${esc(p.paidDate || fmtDate(p.paidAt))}</div></div>` +
+                `<div><strong>${esc(p.title || "Tuition Fee")}</strong><div class="small text-muted">Receipt <code>${esc(p.receiptNumber || p.id)}</code> · Txn <code>${esc(p.razorpayPaymentId || p.id)}</code> · ${esc(p.method || "razorpay")} · ${esc(p.paidDate || fmtDate(p.paidAt))}${p.refund_status ? ` · <span class="pill warn">Refund: ${esc(p.refund_status)}</span>` : ""}</div></div>` +
                 `<div class="d-flex align-items-center gap-2"><strong>${esc(moneyInr(p))}</strong><a class="btn btn-outline-dark btn-sm" target="_blank" rel="noopener" href="receipt.html?feeId=${encodeURIComponent(p.feeId)}">Receipt</a></div>` +
                 `</div>`
             )
@@ -320,11 +320,17 @@ export const familyPage = {
         `${hasClass ? `Class ${classId}` : "Class pending"}${profile.studentId ? ` · Student ID: ${profile.studentId}` : ""} · Parent & guardian summary for attendance, academic progress, fees, and teacher updates.`
       )}
       ${tabsHtml}
+      ${getPaymentNoticeHtml()}
       ${bodyHtml}
     `;
   },
 
   wire({profile}, navigate) {
+    el("dismiss-pay-notice")?.addEventListener("click", async () => {
+      clearPaymentNotice();
+      await navigate();
+    });
+
     document.querySelectorAll(".fam-tab").forEach((btn) => {
       btn.addEventListener("click", async () => {
         uiState.tab = btn.dataset.tab;
