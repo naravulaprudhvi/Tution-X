@@ -1,0 +1,19 @@
+{
+  "name": "tution-x",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tuition centre management system for Classes 1-10",
+  "scripts": {
+    "dev": "node scripts/run-emulators.js emulators:start --project demo-tution-x",
+    "seed": "node scripts/seed.js",
+    "test:rules": "node scripts/run-emulators.js emulators:exec --only firestore,storage --project demo-tution-x \"node --test tests/rules/firestore.rules.test.js tests/rules/storage.rules.test.js\"",
+    "test:functions:unit": "node --test tests/functions/createStudent.cleanup.test.js",
+    "test:functions:emulator": "node scripts/run-emulators.js emulators:exec --only auth,firestore,functions --project demo-tution-x \"node --test --test-concurrency=1 tests/functions/functions.emulator.test.js tests/functions/auth.emulator.test.js tests/functions/features.emulator.test.js tests/functions/razorpay.webhook.test.js\"",
+    "test:functions": "npm run test:functions:unit && npm run test:functions:emulator",
+    "test": "npm run test:rules && npm run test:functions"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^3.0.4",
+    "firebase-admin": "^12.7.0"
+  }
+}

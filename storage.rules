@@ -1,0 +1,41 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() { return request.auth != null; }
+    function isTeacher() { return signedIn() && 'role' in request.auth.token && request.auth.token.role == 'teacher'; }
+    function isStudent() { return signedIn() && 'role' in request.auth.token && request.auth.token.role == 'student'; }
+    function studentHasClass(classId) {
+      return isStudent() && 'classId' in request.auth.token && string(request.auth.token.classId) == classId;
+    }
+
+    match /assignments/{classId}/{assignmentId}/teacher/{fileName} {
+      allow read: if isTeacher() || studentHasClass(classId);
+      allow write: if isTeacher() && request.resource.size <= 10 * 1024 * 1024;
+    }
+
+    match /assignments/{classId}/{assignmentId}/submissions/{studentUid}/{fileName} {
+      allow read: if isTeacher() || (studentHasClass(classId) && request.auth.uid == studentUid);
+      allow write: if studentHasClass(classId) && request.auth.uid == studentUid
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('application/pdf|image/jpeg|image/png');
+    }
+
+    match /materials/{classId}/{fileName} {
+      allow read: if isTeacher() || studentHasClass(classId);
+      allow write: if isTeacher()
+        && request.resource.size <= 25 * 1024 * 1024
+        && request.resource.contentType.matches('application/pdf|image/jpeg|image/png|text/plain|application/vnd\\.openxmlformats-officedocument\\.(wordprocessingml\\.document|presentationml\\.presentation|spreadsheetml\\.sheet)|application/msword|application/vnd\\.ms-powerpoint');
+    }
+
+    match /recorded_lessons/{classId}/{fileName} {
+      allow read: if isTeacher() || studentHasClass(classId);
+      allow write: if isTeacher()
+        && request.resource.size <= 100 * 1024 * 1024
+        && request.resource.contentType.matches('video/mp4|video/webm|video/quicktime');
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
