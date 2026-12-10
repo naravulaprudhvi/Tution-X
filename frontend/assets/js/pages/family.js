@@ -1,5 +1,4 @@
-import { limit, orderBy, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { callFn, esc } from "../fb.js";
+import {callFn, esc} from "../fb.js";
 import {
   el,
   emptyState,
@@ -14,54 +13,53 @@ import {
   settledFetch,
   statCard,
   toast,
-  todayIso
+  todayIso,
+  toMs
 } from "../ui.js";
-import { openRazorpayForFee } from "./fees.js";
+import {openRazorpayForFee} from "./fees.js";
 
 const uiState = {
   tab: "summary"
 };
 
 export const familyPage = {
-  async render({ user, profile }) {
+  async render({user, profile}) {
     const classId = Number(profile.classId);
     const hasClass = Number.isInteger(classId) && classId >= 1 && classId <= 10;
     const errors = [];
 
     const [attendance, assignments, submissions, attempts, quizzes, fees, payments, reminders, notices, notifs] =
       await Promise.all([
-        settledFetch("attendance", fetchRows("attendance", where("studentUid", "==", user.uid), orderBy("date", "desc"), limit(120)), [], errors),
+        settledFetch("attendance", fetchRows("attendance", (q) => q.eq("student_uid", user.id).order("date", {ascending: false}).limit(120)), [], errors),
         hasClass
-          ? settledFetch("assignments", fetchRows("assignments", where("classId", "==", classId), limit(50)), [], errors)
+          ? settledFetch("assignments", fetchRows("assignments", (q) => q.eq("class_id", classId).limit(50)), [], errors)
           : Promise.resolve([]),
-        settledFetch("submissions", fetchRows("assignment_submissions", where("studentUid", "==", user.uid)), [], errors),
-        settledFetch("attempts", fetchRows("quiz_attempts", where("studentUid", "==", user.uid), orderBy("submittedAt", "desc"), limit(40)), [], errors),
+        settledFetch("submissions", fetchRows("assignment_submissions", (q) => q.eq("student_uid", user.id)), [], errors),
+        settledFetch("attempts", fetchRows("quiz_attempts", (q) => q.eq("student_uid", user.id).order("submitted_at", {ascending: false}).limit(40)), [], errors),
         hasClass
-          ? settledFetch("quizzes", fetchRows("quizzes", where("classId", "==", classId), where("published", "==", true), limit(50)), [], errors)
+          ? settledFetch("quizzes", fetchRows("quizzes", (q) => q.eq("class_id", classId).eq("published", true).limit(50)), [], errors)
           : Promise.resolve([]),
-        settledFetch("fees", fetchRows("fee_records", where("studentUid", "==", user.uid), orderBy("dueDate", "desc"), limit(100)), [], errors),
-        settledFetch("payments", fetchRows("payments", where("studentUid", "==", user.uid), orderBy("paidAt", "desc"), limit(100)), [], errors),
-        settledFetch("reminders", fetchRows("fee_reminders", where("studentUid", "==", user.uid), orderBy("sentAt", "desc"), limit(50)), [], errors),
+        settledFetch("fees", fetchRows("fee_records", (q) => q.eq("student_uid", user.id).order("due_date", {ascending: false}).limit(100)), [], errors),
+        settledFetch("payments", fetchRows("fee_payments", (q) => q.eq("student_uid", user.id).order("paid_at", {ascending: false}).limit(100)), [], errors),
+        settledFetch("reminders", fetchRows("fee_reminders", (q) => q.eq("student_uid", user.id).order("sent_at", {ascending: false}).limit(50)), [], errors),
         hasClass
-          ? settledFetch("notices", fetchRows("announcements", where("targetClassId", "in", ["all", classId]), limit(25)), [], errors)
-          : settledFetch("notices", fetchRows("announcements", where("targetClassId", "==", "all"), limit(25)), [], errors),
-        settledFetch("notifs", fetchRows("notifications", user.uid, "items", orderBy("createdAt", "desc"), limit(30)), [], errors)
+          ? settledFetch("notices", fetchRows("announcements", (q) => q.in("target_class_id", ["all", String(classId)]).limit(25)), [], errors)
+          : settledFetch("notices", fetchRows("announcements", (q) => q.eq("target_class_id", "all").limit(25)), [], errors),
+        settledFetch("notifs", fetchRows("notifications", (q) => q.eq("user_id", user.id).order("created_at", {ascending: false}).limit(30)), [], errors)
       ]);
 
     if (errors.length === 10) {
       return renderErrorPanel("We couldn't load Family Information right now. Your account is safe. Please try again.");
     }
 
-    notices.sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+    notices.sort((a, b) => (toMs(b.createdAt) || 0) - (toMs(a.createdAt) || 0));
 
-    // Attendance computations
     const workDays = attendance.filter((a) => a.status === "present" || a.status === "absent");
     const presentDays = workDays.filter((a) => a.status === "present").length;
     const absentDays = workDays.filter((a) => a.status === "absent").length;
     const holidayDays = attendance.filter((a) => a.status === "holiday").length;
     const attPct = workDays.length ? Math.round((presentDays / workDays.length) * 100) : null;
 
-    // Homework & quiz computations
     const assignMap = new Map(assignments.map((a) => [a.id, a]));
     const subMap = new Map(submissions.map((s) => [s.assignmentId, s]));
     const completedHw = assignments.filter((a) => subMap.has(a.id)).length;
@@ -74,7 +72,6 @@ export const familyPage = {
       ? Math.round(scoredAttempts.reduce((acc, a) => acc + (a.score / a.total) * 100, 0) / scoredAttempts.length)
       : null;
 
-    // Fee computations
     const totalFeePaise = fees.reduce((s, f) => s + Number(f.amountPaise || 0), 0);
     const paidFeePaise = fees.filter((f) => f.status === "paid").reduce((s, f) => s + Number(f.amountPaise || 0), 0);
     const dueFeePaise = Math.max(0, totalFeePaise - paidFeePaise);
@@ -84,9 +81,9 @@ export const familyPage = {
       <div class="tx-toolbar">
         ${renderSegmentedTabs(
           [
-            { id: "summary", label: "Summary & Updates" },
-            { id: "progress", label: "Attendance & Progress" },
-            { id: "fees", label: "Fees & Payments" }
+            {id: "summary", label: "Summary & Updates"},
+            {id: "progress", label: "Attendance & Progress"},
+            {id: "fees", label: "Fees & Payments"}
           ],
           uiState.tab,
           "fam-tab"
@@ -129,7 +126,7 @@ export const familyPage = {
           ${statCard(attPct !== null ? `${attPct}%` : "No data", `Attendance (${presentDays}/${workDays.length})`)}
           ${statCard(assignments.length ? `${completedHw} / ${assignments.length}` : "No tasks", "Homework completed")}
           ${statCard(quizAvg !== null ? `${quizAvg}%` : "No quizzes", "Quiz performance")}
-          ${statCard(moneyInr({ amountPaise: dueFeePaise }), dueFeePaise === 0 ? "Fees paid" : "Remaining fees")}
+          ${statCard(moneyInr({amountPaise: dueFeePaise}), dueFeePaise === 0 ? "Fees paid" : "Remaining fees")}
         </div>
 
         <div class="row g-3">
@@ -151,11 +148,10 @@ export const familyPage = {
         </div>
       `;
     } else if (uiState.tab === "progress") {
-      // Subject breakdown
       const subjMap = new Map();
       for (const a of scoredAttempts) {
         const subj = quizMap.get(a.quizId)?.subjectName || "General";
-        const cur = subjMap.get(subj) || { sum: 0, count: 0 };
+        const cur = subjMap.get(subj) || {sum: 0, count: 0};
         cur.sum += (a.score / a.total) * 100;
         cur.count += 1;
         subjMap.set(subj, cur);
@@ -165,7 +161,7 @@ export const familyPage = {
         const asg = assignMap.get(sub.assignmentId);
         const subj = asg?.subjectName || "General";
         const max = Number(asg?.maxMarks || 100);
-        const cur = subjMap.get(subj) || { sum: 0, count: 0 };
+        const cur = subjMap.get(subj) || {sum: 0, count: 0};
         cur.sum += (Number(sub.marks || 0) / max) * 100;
         cur.count += 1;
         subjMap.set(subj, cur);
@@ -292,9 +288,9 @@ export const familyPage = {
 
       bodyHtml = `
         <div class="row g-3 mb-3">
-          ${statCard(moneyInr({ amountPaise: totalFeePaise }), "Total fees")}
-          ${statCard(moneyInr({ amountPaise: paidFeePaise }), "Amount paid")}
-          ${statCard(moneyInr({ amountPaise: dueFeePaise }), "Remaining dues")}
+          ${statCard(moneyInr({amountPaise: totalFeePaise}), "Total fees")}
+          ${statCard(moneyInr({amountPaise: paidFeePaise}), "Amount paid")}
+          ${statCard(moneyInr({amountPaise: dueFeePaise}), "Remaining dues")}
           ${statCard(dueFeePaise === 0 ? "All paid" : (overdueCount ? `${overdueCount} overdue` : "Pending"), "Fee status")}
         </div>
         <div class="row g-3">
@@ -328,7 +324,7 @@ export const familyPage = {
     `;
   },
 
-  wire({ profile }, navigate) {
+  wire({profile}, navigate) {
     document.querySelectorAll(".fam-tab").forEach((btn) => {
       btn.addEventListener("click", async () => {
         uiState.tab = btn.dataset.tab;
@@ -339,7 +335,7 @@ export const familyPage = {
     document.querySelectorAll(".btn-fam-read").forEach((btn) => {
       btn.addEventListener("click", async () => {
         btn.disabled = true;
-        await callFn("markNotificationsRead", { notifId: btn.dataset.id });
+        await callFn("markNotificationsRead", {notifId: btn.dataset.id});
         await navigate();
       });
     });

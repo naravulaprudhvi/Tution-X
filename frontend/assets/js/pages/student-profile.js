@@ -1,6 +1,6 @@
-import { doc, getDoc, limit, orderBy, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { db, esc } from "../fb.js";
-import { emptyState, fetchRows, fmtDate, moneyInr, renderTable, statCard } from "../ui.js";
+import {esc, getSupabase} from "../fb.js";
+import {normalizeRow} from "../services/databaseService.js";
+import {emptyState, fetchRows, fmtDate, moneyInr, renderTable, statCard} from "../ui.js";
 
 function getQueryUid() {
   const hash = location.hash || "";
@@ -16,17 +16,18 @@ export const studentProfilePage = {
       return emptyState("No student selected.") + `<div class="text-center"><a class="btn btn-outline-dark btn-sm" href="#students">Back to students</a></div>`;
     }
 
-    const snap = await getDoc(doc(db, "users", uid));
-    if (!snap.exists()) {
+    const supabase = await getSupabase();
+    const {data: stuRaw, error: stuErr} = await supabase.from("profiles").select("*").eq("id", uid).maybeSingle();
+    if (stuErr || !stuRaw) {
       return emptyState("Student profile not found.") + `<div class="text-center"><a class="btn btn-outline-dark btn-sm" href="#students">Back to students</a></div>`;
     }
-    const s = { id: snap.id, ...snap.data() };
+    const s = normalizeRow(stuRaw);
 
     const [attendance, fees, attempts, submissions] = await Promise.all([
-      fetchRows("attendance", where("studentUid", "==", uid), orderBy("date", "desc"), limit(60)),
-      fetchRows("fee_records", where("studentUid", "==", uid), orderBy("dueDate", "desc"), limit(50)),
-      fetchRows("quiz_attempts", where("studentUid", "==", uid), orderBy("submittedAt", "desc"), limit(30)),
-      fetchRows("assignment_submissions", where("studentUid", "==", uid), orderBy("submittedAt", "desc"), limit(30))
+      fetchRows("attendance", (q) => q.eq("student_uid", uid).order("date", {ascending: false}).limit(60)),
+      fetchRows("fee_records", (q) => q.eq("student_uid", uid).order("due_date", {ascending: false}).limit(50)),
+      fetchRows("quiz_attempts", (q) => q.eq("student_uid", uid).order("submitted_at", {ascending: false}).limit(30)),
+      fetchRows("assignment_submissions", (q) => q.eq("student_uid", uid).order("submitted_at", {ascending: false}).limit(30))
     ]);
 
     const working = attendance.filter((a) => a.status === "present" || a.status === "absent");

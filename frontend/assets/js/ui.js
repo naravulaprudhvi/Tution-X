@@ -1,14 +1,6 @@
-import { db, esc } from "./fb.js";
-import {
-  collection,
-  doc,
-  getCountFromServer,
-  getDoc,
-  getDocs,
-  limit,
-  query,
-  startAfter
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {esc} from "./fb.js";
+import {queryTable, queryPaginated, queryCount} from "./services/databaseService.js";
+import {getSignedFileUrl} from "./services/storageService.js";
 
 export const el = (id) => document.getElementById(id);
 
@@ -267,32 +259,26 @@ export function downloadCsv(filename, headers, rows) {
   URL.revokeObjectURL(url);
 }
 
-export async function fetchRows(colName, ...constraints) {
-  const segments = [colName];
-  while (typeof constraints[0] === "string") {
-    segments.push(constraints.shift());
-  }
-  const snap = await getDocs(query(collection(db, ...segments), ...constraints));
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+export async function fetchRows(tableName, buildFn) {
+  return queryTable(tableName, buildFn);
 }
 
-export async function fetchPaginated(colName, baseConstraints, pageSize = 20, cursorDoc = null) {
-  const constraints = [...baseConstraints];
-  if (cursorDoc) constraints.push(startAfter(cursorDoc));
-  constraints.push(limit(pageSize + 1));
-  const snap = await getDocs(query(collection(db, colName), ...constraints));
-  const hasMore = snap.docs.length > pageSize;
-  const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
-  return {
-    rows: docs.map((d) => ({ id: d.id, ...d.data() })),
-    lastDoc: docs.length ? docs[docs.length - 1] : null,
-    hasMore
-  };
+export async function fetchPaginated(tableName, buildFn, pageSize = 20, offset = 0) {
+  return queryPaginated(tableName, buildFn, pageSize, offset);
 }
 
-export async function fetchCount(colName, ...constraints) {
-  const snap = await getCountFromServer(query(collection(db, colName), ...constraints));
-  return snap.data().count;
+export async function fetchCount(tableName, buildFn) {
+  return queryCount(tableName, buildFn);
+}
+
+export async function resolveFileUrl(bucket, rowOrPath, externalFallback = "") {
+  if (externalFallback) return externalFallback;
+  const path =
+    typeof rowOrPath === "string"
+      ? rowOrPath
+      : rowOrPath?.storage_path || rowOrPath?.storagePath || rowOrPath?.attachment_path || rowOrPath?.attachmentPath || "";
+  if (!path) return "";
+  return getSignedFileUrl(bucket, path);
 }
 
 export async function settledFetch(label, promise, fallback, errorsList) {

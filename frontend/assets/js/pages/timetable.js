@@ -1,5 +1,4 @@
-import { deleteDoc, doc, orderBy, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { callFn, db, esc } from "../fb.js";
+import {callFn, esc, getSupabase} from "../fb.js";
 import {
   confirmAction,
   el,
@@ -42,8 +41,8 @@ export const timetablePage = {
     }
 
     const slots = classId
-      ? await fetchRows("timetable", where("classId", "==", classId), orderBy("dayOfWeek"), orderBy("startTime"))
-      : await fetchRows("timetable", orderBy("dayOfWeek"), orderBy("startTime"));
+      ? await fetchRows("timetable_slots", (q) => q.eq("class_id", classId).order("day_of_week", {ascending: true}).order("start_time", {ascending: true}))
+      : await fetchRows("timetable_slots", (q) => q.order("day_of_week", {ascending: true}).order("start_time", {ascending: true}));
 
     const rowsHtml = slots
       .map(
@@ -93,7 +92,7 @@ export const timetablePage = {
     if (role !== "teacher") return;
 
     const openSlotModal = async (existing = null) => {
-      const subjects = await fetchRows("subjects", orderBy("classId"), orderBy("name"));
+      const subjects = await fetchRows("subjects", (q) => q.order("class_id", {ascending: true}).order("name", {ascending: true}));
       const classOptions = Array.from({ length: 10 }, (_, i) => ({
         value: i + 1,
         label: `Class ${i + 1}`
@@ -120,13 +119,13 @@ export const timetablePage = {
           field("room", "Room / Hall (optional)", "text", 'maxlength="40" placeholder="Room 2"', existing?.room || "", false),
         onSubmit: async (data) => {
           await callFn("saveTimetableSlot", {
-            ...(existing ? { slotId: existing.id } : {}),
+            ...(existing ? {slotId: existing.id} : {}),
             classId: Number(data.classId),
             dayOfWeek: Number(data.dayOfWeek),
             subjectName: data.subjectName,
             startTime: data.startTime,
             endTime: data.endTime,
-            teacherUid: user.uid,
+            teacherUid: user.id,
             teacherName: data.teacherName,
             room: data.room
           });
@@ -143,7 +142,7 @@ export const timetablePage = {
 
     document.querySelectorAll(".btn-edit-slot").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        const all = await fetchRows("timetable", orderBy("dayOfWeek"), orderBy("startTime"));
+        const all = await fetchRows("timetable_slots", (q) => q.order("day_of_week", {ascending: true}).order("start_time", {ascending: true}));
         const found = all.find((x) => x.id === btn.dataset.id);
         if (found) await openSlotModal(found);
       });
@@ -158,7 +157,12 @@ export const timetablePage = {
           danger: true
         });
         if (!ok) return;
-        await deleteDoc(doc(db, "timetable", btn.dataset.id));
+        const supabase = await getSupabase();
+        const {error} = await supabase.from("timetable_slots").delete().eq("id", btn.dataset.id);
+        if (error) {
+          toast(error.message || "Could not delete slot.", "bad");
+          return;
+        }
         toast("Timetable slot deleted.", "ok");
         await navigate();
       });

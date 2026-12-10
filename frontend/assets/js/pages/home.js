@@ -1,5 +1,5 @@
-import { limit, orderBy, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { esc } from "../fb.js";
+import {esc} from "../fb.js";
+import {getSignedFileUrl} from "../services/storageService.js";
 import {
   el,
   emptyState,
@@ -10,13 +10,14 @@ import {
   moneyInr,
   renderErrorPanel,
   settledFetch,
-  statCard
+  statCard,
+  toMs
 } from "../ui.js";
 
 const DAY_NAMES = ["", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 export const homePage = {
-  async render({ role, user, profile }) {
+  async render({role, user, profile}) {
     const jsDay = new Date().getDay();
     const todayDow = jsDay === 0 ? 7 : jsDay;
 
@@ -34,17 +35,17 @@ export const homePage = {
         notices,
         notifs
       ] = await Promise.all([
-        fetchCount("users", where("role", "==", "student")),
-        fetchCount("users", where("role", "==", "student"), where("active", "==", true)),
+        fetchCount("profiles", (q) => q.eq("role", "student")),
+        fetchCount("profiles", (q) => q.eq("role", "student").eq("active", true)),
         fetchCount("classes"),
         fetchCount("subjects"),
-        fetchCount("assignment_submissions", where("status", "==", "submitted")),
-        fetchRows("fee_records", limit(200)),
-        fetchRows("timetable", where("dayOfWeek", "==", todayDow)),
-        fetchRows("live_classes", orderBy("scheduledAt", "desc"), limit(5)),
-        fetchRows("quizzes", orderBy("createdAt", "desc"), limit(10)),
-        fetchRows("announcements", orderBy("createdAt", "desc"), limit(4)),
-        fetchRows("notifications", user.uid, "items", orderBy("createdAt", "desc"), limit(5))
+        fetchCount("assignment_submissions", (q) => q.eq("status", "submitted")),
+        fetchRows("fee_records", (q) => q.limit(200)),
+        fetchRows("timetable_slots", (q) => q.eq("day_of_week", todayDow)),
+        fetchRows("live_classes", (q) => q.order("scheduled_at", {ascending: false}).limit(5)),
+        fetchRows("quizzes", (q) => q.order("created_at", {ascending: false}).limit(10)),
+        fetchRows("announcements", (q) => q.order("created_at", {ascending: false}).limit(4)),
+        fetchRows("notifications", (q) => q.eq("user_id", user.id).order("created_at", {ascending: false}).limit(5))
       ]);
 
       todaySlots.sort((a, b) => String(a.startTime).localeCompare(String(b.startTime)));
@@ -64,7 +65,7 @@ export const homePage = {
           ${statCard(`${activeStudents} / ${totalStudents}`, "Active / Total students")}
           ${statCard(`${classesCount} / ${subjectsCount}`, "Classes / Subjects")}
           ${statCard(pendingEvalCount, "Pending assignment reviews")}
-          ${statCard(moneyInr({ amountPaise: collectedPaise }), `Collected (${moneyInr({ amountPaise: outstandingPaise })} pending)`)}
+          ${statCard(moneyInr({amountPaise: collectedPaise}), `Collected (${moneyInr({amountPaise: outstandingPaise})} pending)`)}
         </div>
 
         <div class="row g-3">
@@ -157,25 +158,25 @@ export const homePage = {
     const [todaySlots, liveClasses, assignments, submissions, quizzes, attempts, materials, allNotices] =
       await Promise.all([
         hasClass
-          ? settledFetch("timetable", fetchRows("timetable", where("classId", "==", classId), where("dayOfWeek", "==", todayDow)), [], errors)
+          ? settledFetch("timetable", fetchRows("timetable_slots", (q) => q.eq("class_id", classId).eq("day_of_week", todayDow)), [], errors)
           : Promise.resolve([]),
         hasClass
-          ? settledFetch("live_classes", fetchRows("live_classes", where("classId", "==", classId), orderBy("scheduledAt", "desc"), limit(5)), [], errors)
+          ? settledFetch("live_classes", fetchRows("live_classes", (q) => q.eq("class_id", classId).order("scheduled_at", {ascending: false}).limit(5)), [], errors)
           : Promise.resolve([]),
         hasClass
-          ? settledFetch("assignments", fetchRows("assignments", where("classId", "==", classId), orderBy("deadline", "asc"), limit(25)), [], errors)
+          ? settledFetch("assignments", fetchRows("assignments", (q) => q.eq("class_id", classId).order("deadline", {ascending: true}).limit(25)), [], errors)
           : Promise.resolve([]),
-        settledFetch("submissions", fetchRows("assignment_submissions", where("studentUid", "==", user.uid)), [], errors),
+        settledFetch("submissions", fetchRows("assignment_submissions", (q) => q.eq("student_uid", user.id)), [], errors),
         hasClass
-          ? settledFetch("quizzes", fetchRows("quizzes", where("classId", "==", classId), where("published", "==", true), limit(25)), [], errors)
+          ? settledFetch("quizzes", fetchRows("quizzes", (q) => q.eq("class_id", classId).eq("published", true).limit(25)), [], errors)
           : Promise.resolve([]),
-        settledFetch("quiz_attempts", fetchRows("quiz_attempts", where("studentUid", "==", user.uid)), [], errors),
+        settledFetch("quiz_attempts", fetchRows("quiz_attempts", (q) => q.eq("student_uid", user.id)), [], errors),
         hasClass
-          ? settledFetch("materials", fetchRows("materials", where("classId", "==", classId), orderBy("createdAt", "desc"), limit(3)), [], errors)
+          ? settledFetch("materials", fetchRows("materials", (q) => q.eq("class_id", classId).order("created_at", {ascending: false}).limit(3)), [], errors)
           : Promise.resolve([]),
         hasClass
-          ? settledFetch("announcements", fetchRows("announcements", where("targetClassId", "in", ["all", classId]), limit(10)), [], errors)
-          : settledFetch("announcements", fetchRows("announcements", where("targetClassId", "==", "all"), limit(10)), [], errors)
+          ? settledFetch("announcements", fetchRows("announcements", (q) => q.in("target_class_id", ["all", String(classId)]).limit(10)), [], errors)
+          : settledFetch("announcements", fetchRows("announcements", (q) => q.eq("target_class_id", "all").limit(10)), [], errors)
       ]);
 
     if (errors.length === 8) {
@@ -183,13 +184,17 @@ export const homePage = {
     }
 
     todaySlots.sort((a, b) => String(a.startTime).localeCompare(String(b.startTime)));
-    allNotices.sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+    allNotices.sort((a, b) => (toMs(b.createdAt) || 0) - (toMs(a.createdAt) || 0));
+
+    const materialUrls = await Promise.all(
+      materials.map((m) => (m.storagePath ? getSignedFileUrl("study-materials", m.storagePath) : Promise.resolve("")))
+    );
 
     const submittedIds = new Set(submissions.map((s) => s.assignmentId));
     const pendingAssignments = assignments.filter((a) => !submittedIds.has(a.id));
 
     const attemptedQuizIds = new Set(
-      attempts.filter((a) => a.status === "submitted" || a.submittedAt !== undefined).map((a) => a.quizId)
+      attempts.filter((a) => a.status === "submitted" || a.submittedAt).map((a) => a.quizId)
     );
     const openQuizzes = quizzes.filter((q) => !attemptedQuizIds.has(q.id));
     const nextQuiz = openQuizzes[0] || null;
@@ -219,12 +224,12 @@ export const homePage = {
     const joinIsExternal = activeLive && activeLive.status === "live" && activeLive.joinUrl;
 
     const primaryButtons = [
-      { href: joinClassHref, icon: "bi-play-circle", label: "Join Class", external: joinIsExternal },
-      { href: "#timetable", icon: "bi-calendar3", label: "Class Schedule", external: false },
-      { href: "#assignments", icon: "bi-journal-check", label: "My Homework", external: false },
-      { href: "#materials", icon: "bi-book", label: "Study Materials", external: false },
-      { href: "#quizzes", icon: "bi-ui-radios", label: "Practice Quiz", external: false },
-      { href: "#live", icon: "bi-camera-video", label: "Live Classes", external: false }
+      {href: joinClassHref, icon: "bi-play-circle", label: "Join Class", external: joinIsExternal},
+      {href: "#timetable", icon: "bi-calendar3", label: "Class Schedule", external: false},
+      {href: "#assignments", icon: "bi-journal-check", label: "My Homework", external: false},
+      {href: "#materials", icon: "bi-book", label: "Study Materials", external: false},
+      {href: "#quizzes", icon: "bi-ui-radios", label: "Practice Quiz", external: false},
+      {href: "#live", icon: "bi-camera-video", label: "Live Classes", external: false}
     ]
       .map(
         (b) =>
@@ -243,13 +248,15 @@ export const homePage = {
 
     const materialsHtml = materials.length
       ? materials
-          .map(
-            (m) =>
+          .map((m, idx) => {
+            const url = materialUrls[idx];
+            return (
               `<div class="tx-action-row">` +
               `<div><strong>${esc(m.title)}</strong><div class="small text-muted">${esc(m.subjectName || "Study")} · ${esc(fmtDate(m.createdAt))}</div></div>` +
-              `${m.fileUrl ? `<a class="btn btn-outline-dark btn-sm" href="${esc(m.fileUrl)}" target="_blank" rel="noopener noreferrer">Open</a>` : `<a class="btn btn-outline-dark btn-sm" href="#materials">View</a>`}` +
+              `${url ? `<a class="btn btn-outline-dark btn-sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open</a>` : `<a class="btn btn-outline-dark btn-sm" href="#materials">View</a>`}` +
               `</div>`
-          )
+            );
+          })
           .join("")
       : `<p class="small text-muted mb-2">No new materials shared yet.</p>`;
 

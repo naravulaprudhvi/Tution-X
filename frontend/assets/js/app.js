@@ -1,15 +1,14 @@
-import { auth, db, esc } from "./fb.js";
-import { onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {esc, getSupabase} from "./fb.js";
 import {
-  collection,
-  doc,
-  getDoc,
-  onSnapshot,
-  query,
-  where
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { el, initModal, renderErrorPanel, showStudentOnboarding } from "./ui.js";
-import { createRouter, NAV } from "./router.js";
+  getCurrentSession,
+  fetchOwnProfile,
+  signOutAccount,
+  subscribeAuthChanges
+} from "./services/authService.js";
+import {loginOneSignal} from "./services/onesignalService.js";
+import {subscribeTableChanges, unsubscribeAllChannels} from "./services/realtimeService.js";
+import {el, initModal, renderErrorPanel, showStudentOnboarding} from "./ui.js";
+import {createRouter, NAV} from "./router.js";
 
 const state = {
   user: null,
@@ -21,37 +20,47 @@ const state = {
 const router = createRouter(() => state);
 state.navigate = router.navigate;
 
-let notifUnsub = null;
+let notifCleanup = null;
+let initializedUid = "";
 
-function stopNotifListener() {
-  if (notifUnsub) {
-    notifUnsub();
-    notifUnsub = null;
+async function stopNotifListener() {
+  if (notifCleanup) {
+    await notifCleanup().catch(() => {});
+    notifCleanup = null;
   }
 }
 
-function startNotifListener(uid) {
-  stopNotifListener();
-  const q = query(
-    collection(db, "notifications", uid, "items"),
-    where("read", "==", false)
-  );
-  notifUnsub = onSnapshot(
-    q,
-    (snap) => {
-      const badge = el("notif-badge");
-      if (!badge) return;
-      const count = snap.size;
-      badge.textContent = count > 99 ? "99+" : String(count);
-      badge.classList.toggle("d-none", count === 0);
-    },
+async function refreshUnreadBadge(uid) {
+  const badge = el("notif-badge");
+  if (!badge || !uid) return;
+  try {
+    const supabase = await getSupabase();
+    const {count} = await supabase
+      .from("notifications")
+      .select("id", {count: "exact", head: true})
+      .eq("user_id", uid)
+      .eq("read", false);
+    const total = count || 0;
+    badge.textContent = total > 99 ? "99+" : String(total);
+    badge.classList.toggle("d-none", total === 0);
+  } catch {
+    // ignore transient error
+  }
+}
+
+async function startNotifListener(uid) {
+  await stopNotifListener();
+  await refreshUnreadBadge(uid);
+  notifCleanup = await subscribeTableChanges(
+    `notifications:${uid}`,
+    {event: "*", schema: "public", table: "notifications", filter: `user_id=eq.${uid}`},
     () => {
-      // ignore transient listener error on sign-out
+      refreshUnreadBadge(uid);
     }
   );
 }
 
-function showBootstrapError(message, retryFn, { allowSignOut = true } = {}) {
+function showBootstrapError(message, retryFn, {allowSignOut = true} = {}) {
   el("title").textContent = "Tution X";
   el("view").innerHTML = renderErrorPanel(message, {
     title: "Unable to load your account",
@@ -60,62 +69,56 @@ function showBootstrapError(message, retryFn, { allowSignOut = true } = {}) {
   });
   el("tx-retry-btn")?.addEventListener("click", retryFn);
   el("tx-relogin-btn")?.addEventListener("click", async () => {
-    await signOut(auth).catch(() => {});
+    await signOutAccount();
     location.replace("index.html");
   });
 }
 
-async function initSession(u) {
-  stopNotifListener();
-  if (!u) {
+async function initSession(session) {
+  if (!session?.user) {
+    initializedUid = "";
+    await stopNotifListener();
+    await unsubscribeAllChannels();
     location.replace("index.html");
+    return;
+  }
+
+  const u = session.user;
+  if (initializedUid === u.id && state.profile) {
+    state.user = u;
     return;
   }
 
   state.user = u;
-  try {
-    const tokenResult = await u.getIdTokenResult(true);
-    state.role = tokenResult.claims.role || null;
-  } catch (err) {
-    console.error("Failed to verify user role claim:", err);
-    if (!navigator.onLine || err?.code === "auth/network-request-failed" || err?.code === "unavailable") {
-      showBootstrapError(
-        "We couldn't reach the server to check your account. Your account is safe. Please try again.",
-        () => initSession(u)
-      );
-      return;
-    }
-    state.role = null;
-  }
+  const metaRole = u.app_metadata?.role || null;
 
-  if (!NAV[state.role]) {
-    await signOut(auth).catch(() => {});
-    location.replace("index.html");
-    return;
-  }
-
+  let profile = null;
   try {
-    const snap = await getDoc(doc(db, "users", u.uid));
-    const profile = snap.exists() ? snap.data() : null;
-    if (!profile || profile.active !== true || profile.role !== state.role) {
-      await signOut(auth).catch(() => {});
-      location.replace("index.html");
-      return;
-    }
-    state.profile = { id: snap.id, ...profile };
+    profile = await fetchOwnProfile(u.id);
   } catch (err) {
     console.error("Failed to verify user profile:", err);
-    if (!navigator.onLine || err?.code === "unavailable") {
+    if (!navigator.onLine || /network|fetch/i.test(String(err?.message || ""))) {
       showBootstrapError(
         "We couldn't load your learning profile right now. Your account is safe. Please try again.",
-        () => initSession(u)
+        () => initSession(session)
       );
       return;
     }
-    await signOut(auth).catch(() => {});
+    await signOutAccount();
     location.replace("index.html");
     return;
   }
+
+  const role = profile?.role || metaRole;
+  if (!profile || profile.active !== true || !NAV[role] || (metaRole && profile.role !== metaRole)) {
+    await signOutAccount();
+    location.replace("index.html");
+    return;
+  }
+
+  initializedUid = u.id;
+  state.role = role;
+  state.profile = profile;
 
   document.body.classList.toggle("role-student", state.role === "student");
   document.body.classList.toggle("role-teacher", state.role === "teacher");
@@ -125,7 +128,7 @@ async function initSession(u) {
     bell.hidden = state.role === "student";
   }
 
-  const label = state.profile.name || u.email || u.phoneNumber || "";
+  const label = state.profile.name || u.email || u.phone || "";
   const whoEl = el("who");
   const whoWrap = el("who-wrap");
   if (state.role === "teacher") {
@@ -134,7 +137,7 @@ async function initSession(u) {
     if (whoWrap) {
       whoWrap.innerHTML = `<span class="tx-user-chip"><i class="bi bi-person-badge" aria-hidden="true"></i><span>${esc(text)}</span></span>`;
     }
-    startNotifListener(u.uid);
+    await startNotifListener(u.id);
   } else {
     const text = `${label} · Class ${state.profile.classId}`;
     if (whoEl) whoEl.textContent = text;
@@ -143,16 +146,18 @@ async function initSession(u) {
     }
   }
 
+  // Register user in OneSignal silently if configured and permitted
+  loginOneSignal(u.id).catch(() => {});
+
   await router.navigate();
 
   if (state.role === "student") {
-    showStudentOnboarding(u.uid);
+    showStudentOnboarding(u.id);
   }
 }
 
 initModal(() => router.navigate());
 
-// Collapsible desktop sidebar state
 try {
   if (localStorage.getItem("tx_side_collapsed") === "1") {
     document.body.classList.add("side-collapsed");
@@ -172,9 +177,21 @@ el("side-toggle")?.addEventListener("click", () => {
   }
 });
 
-onAuthStateChanged(auth, (u) => {
-  initSession(u);
-});
+(async () => {
+  try {
+    const session = await getCurrentSession();
+    await initSession(session);
+    await subscribeAuthChanges((_event, nextSession) => {
+      initSession(nextSession);
+    });
+  } catch (err) {
+    console.error("Session bootstrap error:", err);
+    showBootstrapError(
+      "Could not connect to authentication service. Please check your configuration and try again.",
+      () => location.reload()
+    );
+  }
+})();
 
 window.addEventListener("hashchange", () => {
   if (state.role && state.profile) {
@@ -183,6 +200,8 @@ window.addEventListener("hashchange", () => {
 });
 
 el("out")?.addEventListener("click", async () => {
-  stopNotifListener();
-  await signOut(auth);
+  await stopNotifListener();
+  await unsubscribeAllChannels();
+  await signOutAccount();
+  location.replace("index.html");
 });

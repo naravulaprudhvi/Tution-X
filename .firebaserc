@@ -1,8 +1,0 @@
-{
-  "projects": {
-    "default": "demo-tution-x",
-    "production": "tution-x-learning-app-2026"
-  },
-  "targets": {},
-  "etags": {}
-}

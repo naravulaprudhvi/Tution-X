@@ -1,6 +1,5 @@
-import { signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { auth } from "./fb.js";
-import { el, renderErrorPanel, renderLoading, toast } from "./ui.js";
+import {signOutAccount} from "./services/authService.js";
+import {el, renderErrorPanel, renderLoading, toast} from "./ui.js";
 import { homePage } from "./pages/home.js";
 import { studentsPage } from "./pages/students.js";
 import { studentProfilePage } from "./pages/student-profile.js";
@@ -188,8 +187,15 @@ export function createRouter(getContext) {
       }
     } catch (err) {
       console.error(`Failed to load page "${key}":`, err);
-      const code = err?.code || "";
-      const isAuthErr = code === "permission-denied" || code === "unauthenticated";
+      const code = String(err?.code || "");
+      const status = Number(err?.status || 0);
+      const isAuthErr =
+        code === "permission-denied" ||
+        code === "unauthenticated" ||
+        code === "42501" ||
+        code === "PGRST301" ||
+        status === 401 ||
+        status === 403;
       const message = isAuthErr
         ? "Your session could not access this page. Your account is safe — try again or sign in again."
         : "We couldn't load your learning information. Your account is safe. Please try again.";
@@ -202,7 +208,7 @@ export function createRouter(getContext) {
       });
       el("tx-retry-btn")?.addEventListener("click", () => navigate());
       el("tx-relogin-btn")?.addEventListener("click", async () => {
-        await signOut(auth).catch(() => {});
+        await signOutAccount();
         location.replace("index.html");
       });
     }

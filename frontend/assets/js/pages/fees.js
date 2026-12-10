@@ -1,5 +1,4 @@
-import { limit, orderBy, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { callFn, esc } from "../fb.js";
+import {callFn, esc} from "../fb.js";
 import {
   downloadCsv,
   el,
@@ -90,14 +89,14 @@ export const feesPage = {
 
     const [fees, payments, reminders] = await Promise.all([
       isTeacher
-        ? fetchRows("fee_records", orderBy("dueDate", "desc"), limit(100))
-        : fetchRows("fee_records", where("studentUid", "==", user.uid), orderBy("dueDate", "desc"), limit(100)),
+        ? fetchRows("fee_records", (q) => q.order("due_date", {ascending: false}).limit(100))
+        : fetchRows("fee_records", (q) => q.eq("student_uid", user.id).order("due_date", {ascending: false}).limit(100)),
       isTeacher
-        ? fetchRows("payments", orderBy("paidAt", "desc"), limit(100))
-        : fetchRows("payments", where("studentUid", "==", user.uid), orderBy("paidAt", "desc"), limit(100)),
+        ? fetchRows("fee_payments", (q) => q.order("paid_at", {ascending: false}).limit(100))
+        : fetchRows("fee_payments", (q) => q.eq("student_uid", user.id).order("paid_at", {ascending: false}).limit(100)),
       isTeacher
-        ? fetchRows("fee_reminders", orderBy("sentAt", "desc"), limit(50))
-        : fetchRows("fee_reminders", where("studentUid", "==", user.uid), orderBy("sentAt", "desc"), limit(50))
+        ? fetchRows("fee_reminders", (q) => q.order("sent_at", {ascending: false}).limit(50))
+        : fetchRows("fee_reminders", (q) => q.eq("student_uid", user.id).order("sent_at", {ascending: false}).limit(50))
     ]);
 
     const totalPaise = fees.reduce((s, f) => s + Number(f.amountPaise || 0), 0);
@@ -189,7 +188,7 @@ export const feesPage = {
       `;
     } else if (uiState.tab === "payments") {
       const filteredPays = payments.filter((p) => {
-        const pDate = p.paidDate || (p.paidAt?.toDate ? p.paidAt.toDate().toISOString().slice(0, 10) : "");
+        const pDate = p.paidDate || (p.paidAt ? String(p.paidAt).slice(0, 10) : "");
         if (uiState.fromDate && pDate && pDate < uiState.fromDate) return false;
         if (uiState.toDate && pDate && pDate > uiState.toDate) return false;
         return true;
@@ -311,7 +310,7 @@ export const feesPage = {
 
     if (role === "teacher") {
       el("add-fee")?.addEventListener("click", async () => {
-        const students = await fetchRows("users", where("role", "==", "student"), where("active", "==", true), orderBy("name"));
+        const students = await fetchRows("profiles", (q) => q.eq("role", "student").eq("active", true).order("name", {ascending: true}));
         const stuOpts = students.map((s) => ({
           value: s.id,
           label: `${s.name} (Class ${s.classId})`

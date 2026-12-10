@@ -1,6 +1,6 @@
-import { doc, serverTimestamp, updateDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { db, enablePushNotifications, esc } from "../fb.js";
-import { confirmAction, el, field, pageGuide, toast } from "../ui.js";
+import {esc, getSupabase} from "../fb.js";
+import {requestPushPermission} from "../services/onesignalService.js";
+import {confirmAction, el, field, pageGuide, toast} from "../ui.js";
 
 export const profilePage = {
   async render({ role, profile }) {
@@ -80,8 +80,8 @@ export const profilePage = {
 
   wire({ user, profile, role }) {
     el("enable-push")?.addEventListener("click", async () => {
-      const res = await enablePushNotifications(user.uid);
-      toast(res.ok ? "Browser alerts enabled." : res.reason, res.ok ? "ok" : "info");
+      const res = await requestPushPermission(user.id);
+      toast(res.ok ? "OneSignal browser alerts enabled." : res.reason, res.ok ? "ok" : "info");
     });
 
     if (role !== "student") return;
@@ -104,12 +104,17 @@ export const profilePage = {
       btn.disabled = true;
       btn.textContent = "Saving...";
       try {
-        await updateDoc(doc(db, "users", user.uid), {
-          guardianName,
-          guardianPhone,
-          address,
-          updatedAt: serverTimestamp()
-        });
+        const supabase = await getSupabase();
+        const {error} = await supabase
+          .from("profiles")
+          .update({
+            guardian_name: guardianName,
+            guardian_phone: guardianPhone,
+            address,
+            updated_at: new Date().toISOString()
+          })
+          .eq("id", user.id);
+        if (error) throw error;
         profile.guardianName = guardianName;
         profile.guardianPhone = guardianPhone;
         profile.address = address;

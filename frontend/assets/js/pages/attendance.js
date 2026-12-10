@@ -1,5 +1,4 @@
-import { limit, orderBy, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { callFn, esc } from "../fb.js";
+import {callFn, esc} from "../fb.js";
 import {
   downloadCsv,
   el,
@@ -28,12 +27,7 @@ const studentState = {
 export const attendancePage = {
   async render({ role, user, profile }) {
     if (role !== "teacher") {
-      const records = await fetchRows(
-        "attendance",
-        where("studentUid", "==", user.uid),
-        orderBy("date", "desc"),
-        limit(120)
-      );
+      const records = await fetchRows("attendance", (q) => q.eq("student_uid", user.id).order("date", {ascending: false}).limit(120));
 
       const months = Array.from(new Set(records.map((r) => String(r.date || "").slice(0, 7)).filter(Boolean))).sort().reverse();
       const filtered =
@@ -118,8 +112,8 @@ export const attendancePage = {
       const startDate = `${teacherState.month}-01`;
       const endDate = `${teacherState.month}-31`;
       const [students, records] = await Promise.all([
-        fetchRows("users", where("role", "==", "student"), where("classId", "==", Number(teacherState.classId)), where("active", "==", true), orderBy("name")),
-        fetchRows("attendance", where("classId", "==", Number(teacherState.classId)), orderBy("date", "desc"), limit(500))
+        fetchRows("profiles", (q) => q.eq("role", "student").eq("class_id", Number(teacherState.classId)).eq("active", true).order("name", {ascending: true})),
+        fetchRows("attendance", (q) => q.eq("class_id", Number(teacherState.classId)).order("date", {ascending: false}).limit(500))
       ]);
 
       const monthRecs = records.filter((r) => r.date >= startDate && r.date <= endDate);
@@ -176,8 +170,8 @@ export const attendancePage = {
 
     // Mark daily attendance tab
     const [students, dayDocs] = await Promise.all([
-      fetchRows("users", where("role", "==", "student"), where("classId", "==", Number(teacherState.classId)), where("active", "==", true), orderBy("name")),
-      fetchRows("attendance", where("classId", "==", Number(teacherState.classId)), where("date", "==", teacherState.date))
+      fetchRows("profiles", (q) => q.eq("role", "student").eq("class_id", Number(teacherState.classId)).eq("active", true).order("name", {ascending: true})),
+      fetchRows("attendance", (q) => q.eq("class_id", Number(teacherState.classId)).eq("date", teacherState.date))
     ]);
 
     const existingMap = new Map(dayDocs.map((d) => [d.studentUid, d]));

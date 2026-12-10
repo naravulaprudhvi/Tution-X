@@ -1,5 +1,4 @@
-import { orderBy, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { callFn, esc } from "../fb.js";
+import {callFn, esc} from "../fb.js";
 import {
   confirmAction,
   el,
@@ -17,34 +16,36 @@ const filterState = {
   classFilter: "all",
   statusFilter: "all",
   search: "",
-  cursor: null,
-  cursorStack: [],
+  offset: 0,
+  hasMore: false,
   currentRows: []
 };
 
 async function loadPage(direction = "reset") {
-  const constraints = [where("role", "==", "student")];
-  if (filterState.classFilter !== "all") {
-    constraints.push(where("classId", "==", Number(filterState.classFilter)));
-  }
-  if (filterState.statusFilter !== "all") {
-    constraints.push(where("active", "==", filterState.statusFilter === "active"));
-  }
-  constraints.push(orderBy("name"));
-
   if (direction === "reset") {
-    filterState.cursor = null;
-    filterState.cursorStack = [];
-  } else if (direction === "next" && filterState.lastDoc) {
-    filterState.cursorStack.push(filterState.cursor);
-    filterState.cursor = filterState.lastDoc;
+    filterState.offset = 0;
+  } else if (direction === "next" && filterState.hasMore) {
+    filterState.offset += PAGE_SIZE;
   } else if (direction === "prev") {
-    filterState.cursor = filterState.cursorStack.pop() || null;
+    filterState.offset = Math.max(0, filterState.offset - PAGE_SIZE);
   }
 
-  const page = await fetchPaginated("users", constraints, PAGE_SIZE, filterState.cursor);
+  const page = await fetchPaginated(
+    "profiles",
+    (q) => {
+      let query = q.eq("role", "student");
+      if (filterState.classFilter !== "all") {
+        query = query.eq("class_id", Number(filterState.classFilter));
+      }
+      if (filterState.statusFilter !== "all") {
+        query = query.eq("active", filterState.statusFilter === "active");
+      }
+      return query.order("name", {ascending: true});
+    },
+    PAGE_SIZE,
+    filterState.offset
+  );
   filterState.currentRows = page.rows;
-  filterState.lastDoc = page.lastDoc;
   filterState.hasMore = page.hasMore;
   return page;
 }
@@ -113,7 +114,7 @@ export const studentsPage = {
       </div>
       <div id="students-table-wrap">${renderStudentRows(filterState.currentRows)}</div>
       <div class="d-flex justify-content-between align-items-center mt-3">
-        <button type="button" class="btn btn-outline-dark btn-sm" id="stu-prev" ${filterState.cursorStack.length ? "" : "disabled"}>Previous</button>
+        <button type="button" class="btn btn-outline-dark btn-sm" id="stu-prev" ${filterState.offset > 0 ? "" : "disabled"}>Previous</button>
         <span class="small text-muted" id="stu-page-info">Showing ${filterState.currentRows.length} records</span>
         <button type="button" class="btn btn-outline-dark btn-sm" id="stu-next" ${filterState.hasMore ? "" : "disabled"}>Next</button>
       </div>
@@ -123,7 +124,7 @@ export const studentsPage = {
   wire(_ctx, navigate) {
     const refreshTable = () => {
       el("students-table-wrap").innerHTML = renderStudentRows(filterState.currentRows);
-      el("stu-prev").disabled = filterState.cursorStack.length === 0;
+      el("stu-prev").disabled = filterState.offset === 0;
       el("stu-next").disabled = !filterState.hasMore;
       el("stu-page-info").textContent = `Showing ${filterState.currentRows.length} records`;
       bindRowButtons();

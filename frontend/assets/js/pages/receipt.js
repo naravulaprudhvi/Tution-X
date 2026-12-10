@@ -1,30 +1,33 @@
-import { auth, db, esc } from "../fb.js";
-import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { fmtDateTime, moneyInr } from "../ui.js";
+import {esc, getSupabase} from "../fb.js";
+import {getCurrentSession} from "../services/authService.js";
+import {normalizeRow} from "../services/databaseService.js";
+import {fmtDateTime, moneyInr} from "../ui.js";
 
 const box = document.getElementById("receipt-box");
 document.getElementById("print-receipt")?.addEventListener("click", () => window.print());
 
-onAuthStateChanged(auth, async (user) => {
-  if (!user) {
-    location.replace("index.html");
-    return;
-  }
-
-  const feeId = new URLSearchParams(location.search).get("feeId");
-  if (!feeId) {
-    box.innerHTML = `<div class="empty">Missing receipt ID.</div>`;
-    return;
-  }
-
+(async () => {
   try {
-    const feeSnap = await getDoc(doc(db, "fee_records", feeId));
-    if (!feeSnap.exists()) {
+    const session = await getCurrentSession();
+    if (!session?.user) {
+      location.replace("index.html");
+      return;
+    }
+
+    const feeId = new URLSearchParams(location.search).get("feeId");
+    if (!feeId) {
+      box.innerHTML = `<div class="empty">Missing receipt ID.</div>`;
+      return;
+    }
+
+    const supabase = await getSupabase();
+    const {data, error} = await supabase.from("fee_records").select("*").eq("id", feeId).maybeSingle();
+    if (error || !data) {
       box.innerHTML = `<div class="empty">Receipt not found or you do not have permission to view it.</div>`;
       return;
     }
-    const fee = feeSnap.data();
+
+    const fee = normalizeRow(data);
     if (fee.status !== "paid") {
       box.innerHTML = `<div class="empty">This fee record has not been paid yet.</div>`;
       return;
@@ -75,4 +78,4 @@ onAuthStateChanged(auth, async (user) => {
   } catch {
     box.innerHTML = `<div class="empty">Could not load receipt.</div>`;
   }
-});
+})();

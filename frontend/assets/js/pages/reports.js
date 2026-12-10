@@ -1,5 +1,4 @@
-import { limit, orderBy, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { esc } from "../fb.js";
+import {esc} from "../fb.js";
 import {
   downloadCsv,
   el,
@@ -18,12 +17,12 @@ export const reportsPage = {
   async render() {
     const c = Number(uiState.classId);
     const [students, attendance, attempts, quizzes, assignments, submissions] = await Promise.all([
-      fetchRows("users", where("role", "==", "student"), where("classId", "==", c), where("active", "==", true), orderBy("name")),
-      fetchRows("attendance", where("classId", "==", c), limit(500)),
-      fetchRows("quiz_attempts", where("classId", "==", c), limit(500)),
-      fetchRows("quizzes", where("classId", "==", c)),
-      fetchRows("assignments", where("classId", "==", c)),
-      fetchRows("assignment_submissions", where("classId", "==", c), limit(500))
+      fetchRows("profiles", (q) => q.eq("role", "student").eq("class_id", c).eq("active", true).order("name", {ascending: true})),
+      fetchRows("attendance", (q) => q.eq("class_id", c).limit(500)),
+      fetchRows("quiz_attempts", (q) => q.eq("class_id", c).limit(500)),
+      fetchRows("quizzes", (q) => q.eq("class_id", c)),
+      fetchRows("assignments", (q) => q.eq("class_id", c)),
+      fetchRows("assignment_submissions", (q) => q.eq("class_id", c).limit(500))
     ]);
 
     const quizMap = new Map(quizzes.map((q) => [q.id, q]));

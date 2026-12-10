@@ -1,33 +1,28 @@
 # Dependencies
 node_modules/
-backend/functions/node_modules/
 
 # Environment & Secrets (NEVER commit)
 .env
 .env.*
 !.env.example
-backend/functions/.env
-backend/functions/.env.*
-backend/functions/.secret.local
+backend/server/.env
+backend/server/.env.*
 
-# Firebase & Service Credentials
-.firebase/
+# Private credentials & migration dumps (NEVER commit)
 serviceAccount*.json
 *-firebase-adminsdk-*.json
 google-services.json
 GoogleService-Info.plist
+firebase-export/
+migration-report.json
 *.pem
 *.key
 *.p12
 *.jks
 *.keystore
 
-# Local emulator & tool logs
+# Logs & OS artifacts
 *-debug.log
-firebase-debug.log*
-firestore-debug.log*
-ui-debug.log*
-pglite-debug.log*
-pubsub-debug.log*
+*.log
 .DS_Store
 Thumbs.db

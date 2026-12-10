@@ -2,18 +2,17 @@
   "name": "tution-x",
   "version": "1.0.0",
   "private": true,
-  "description": "Tuition centre management system for Classes 1-10",
+  "description": "Tuition centre management and learning system for Classes 1-10 (Supabase + OneSignal + Node.js)",
   "scripts": {
-    "dev": "node scripts/run-emulators.js emulators:start --project demo-tution-x",
-    "seed": "node scripts/seed.js",
-    "test:rules": "node scripts/run-emulators.js emulators:exec --only firestore,storage --project demo-tution-x \"node --test tests/rules/firestore.rules.test.js tests/rules/storage.rules.test.js\"",
-    "test:functions:unit": "node --test tests/functions/createStudent.cleanup.test.js",
-    "test:functions:emulator": "node scripts/run-emulators.js emulators:exec --only auth,firestore,functions --project demo-tution-x \"node --test --test-concurrency=1 tests/functions/functions.emulator.test.js tests/functions/auth.emulator.test.js tests/functions/features.emulator.test.js tests/functions/razorpay.webhook.test.js\"",
-    "test:functions": "npm run test:functions:unit && npm run test:functions:emulator",
-    "test": "npm run test:rules && npm run test:functions"
+    "dev": "node backend/server/server.js",
+    "start": "node backend/server/server.js",
+    "scheduler": "node backend/server/scheduler.js",
+    "seed": "node scripts/seed_supabase.js",
+    "verify": "node scripts/verify_connections.js",
+    "migrate:firebase": "node scripts/migrate_firebase_to_supabase.js",
+    "test": "node --test --test-concurrency=1 tests/supabase/*.test.js"
   },
-  "devDependencies": {
-    "@firebase/rules-unit-testing": "^3.0.4",
-    "firebase-admin": "^12.7.0"
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0"
   }
 }

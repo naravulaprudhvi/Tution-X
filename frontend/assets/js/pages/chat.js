@@ -1,13 +1,6 @@
-import {
-  collection,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  where
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { callFn, db, esc } from "../fb.js";
-import { el, emptyState, fetchRows, fmtDateTime, pageGuide, toast } from "../ui.js";
+import {callFn, esc} from "../fb.js";
+import {subscribeTableChanges} from "../services/realtimeService.js";
+import {el, emptyState, fetchRows, fmtDateTime, pageGuide, toast} from "../ui.js";
 
 const uiState = {
   selectedUid: ""
@@ -16,13 +9,13 @@ const uiState = {
 let unsubConvs = null;
 let unsubMsgs = null;
 
-function stopListeners() {
+async function stopListeners() {
   if (unsubConvs) {
-    unsubConvs();
+    await unsubConvs().catch(() => {});
     unsubConvs = null;
   }
   if (unsubMsgs) {
-    unsubMsgs();
+    await unsubMsgs().catch(() => {});
     unsubMsgs = null;
   }
 }
@@ -35,14 +28,14 @@ function getQueryUid() {
 }
 
 export const chatPage = {
-  async render({ role, user }) {
-    stopListeners();
+  async render({role}) {
+    await stopListeners();
     const qUid = getQueryUid();
     if (qUid) uiState.selectedUid = qUid;
 
     let contacts = [];
     if (role === "teacher") {
-      const students = await fetchRows("users", where("role", "==", "student"), where("active", "==", true), orderBy("name"), limit(100));
+      const students = await fetchRows("profiles", (q) => q.eq("role", "student").eq("active", true).order("name", {ascending: true}).limit(100));
       contacts = students.map((s) => ({
         uid: s.id,
         name: s.name,
@@ -103,84 +96,91 @@ export const chatPage = {
     `;
   },
 
-  wire({ role, user }, navigate) {
+  wire({role, user}, navigate) {
     stopListeners();
 
-    const attachMessages = (otherUid) => {
-      if (unsubMsgs) {
-        unsubMsgs();
-        unsubMsgs = null;
-      }
-      if (!otherUid) return;
-
-      const teacherUid = role === "teacher" ? user.uid : otherUid;
-      const peerUid = role !== "teacher" ? user.uid : otherUid;
-      const convId = `${teacherUid}_${peerUid}`;
-
-      callFn("markConversationRead", { convId }).catch(() => {});
-
-      const msgQuery = query(
-        collection(db, "conversations", convId, "messages"),
-        orderBy("createdAt", "asc"),
-        limit(100)
-      );
-
-      unsubMsgs = onSnapshot(
-        msgQuery,
-        (snap) => {
-          const box = el("chat-msgs");
-          if (!box) return;
-          if (snap.empty) {
-            box.innerHTML = emptyState("No messages yet. Say hello below.");
-            return;
-          }
-          box.innerHTML = snap.docs
-            .map((d) => {
-              const m = d.data();
-              const isOut = m.senderUid === user.uid;
-              const whoLabel = isOut ? "Sent by You" : (role === "teacher" ? "Student" : "Received from Teacher");
-              return (
-                `<div class="tx-msg ${isOut ? "out" : "in"}">` +
-                `<div>${esc(m.text)}</div>` +
-                `<div class="tx-msg-meta">${esc(whoLabel)} · ${esc(fmtDateTime(m.createdAt))}</div>` +
-                `</div>`
-              );
-            })
-            .join("");
-          box.scrollTop = box.scrollHeight;
-        },
-        () => {
-          const box = el("chat-msgs");
-          if (box) box.innerHTML = emptyState("No messages yet. Send the first message below.");
+    const renderMessages = async (convId) => {
+      const box = el("chat-msgs");
+      if (!box) return;
+      try {
+        const msgs = await fetchRows("messages", (q) => q.eq("conversation_id", convId).order("created_at", {ascending: true}).limit(100));
+        if (!msgs.length) {
+          box.innerHTML = emptyState("No messages yet. Say hello below.");
+          return;
         }
-      );
+        box.innerHTML = msgs
+          .map((m) => {
+            const isOut = m.senderUid === user.id;
+            const whoLabel = isOut ? "Sent by You" : (role === "teacher" ? "Student" : "Received from Teacher");
+            return (
+              `<div class="tx-msg ${isOut ? "out" : "in"}">` +
+              `<div>${esc(m.text)}</div>` +
+              `<div class="tx-msg-meta">${esc(whoLabel)} · ${esc(fmtDateTime(m.createdAt))}</div>` +
+              `</div>`
+            );
+          })
+          .join("");
+        box.scrollTop = box.scrollHeight;
+      } catch {
+        box.innerHTML = emptyState("No messages yet. Send the first message below.");
+      }
     };
 
-    // Real-time unread count indicators across conversations
-    const convQuery = query(
-      collection(db, "conversations"),
-      where("participants", "array-contains", user.uid)
-    );
-    unsubConvs = onSnapshot(
-      convQuery,
-      (snap) => {
-        snap.docs.forEach((d) => {
-          const c = d.data();
+    const refreshUnreads = async () => {
+      try {
+        const col = role === "teacher" ? "teacher_uid" : "student_uid";
+        const convs = await fetchRows("conversations", (q) => q.eq(col, user.id));
+        convs.forEach((c) => {
           const otherUid = role === "teacher" ? c.studentUid : c.teacherUid;
-          const unread = Number((c.unreadBy && c.unreadBy[user.uid]) || 0);
+          const unread = role === "teacher" ? Number(c.unread_teacher || 0) : Number(c.unread_student || 0);
           const badge = el(`unread_${otherUid}`);
           if (badge) {
             badge.textContent = String(unread);
             badge.classList.toggle("d-none", unread === 0 || otherUid === uiState.selectedUid);
           }
         });
-      },
-      () => {}
-    );
+      } catch {
+        // ignore unread fetch error
+      }
+    };
 
-    if (uiState.selectedUid) {
-      attachMessages(uiState.selectedUid);
-    }
+    const attachMessages = async (otherUid) => {
+      if (unsubMsgs) {
+        await unsubMsgs().catch(() => {});
+        unsubMsgs = null;
+      }
+      if (!otherUid) return;
+
+      const teacherUid = role === "teacher" ? user.id : otherUid;
+      const peerUid = role !== "teacher" ? user.id : otherUid;
+      const convId = `${teacherUid}_${peerUid}`;
+
+      callFn("markConversationRead", {convId}).catch(() => {});
+      await renderMessages(convId);
+
+      unsubMsgs = await subscribeTableChanges(
+        `messages:${convId}`,
+        {event: "*", schema: "public", table: "messages", filter: `conversation_id=eq.${convId}`},
+        () => {
+          renderMessages(convId);
+        }
+      );
+    };
+
+    (async () => {
+      await refreshUnreads();
+      const col = role === "teacher" ? "teacher_uid" : "student_uid";
+      unsubConvs = await subscribeTableChanges(
+        `conversations:${user.id}`,
+        {event: "*", schema: "public", table: "conversations", filter: `${col}=eq.${user.id}`},
+        () => {
+          refreshUnreads();
+        }
+      );
+      if (uiState.selectedUid) {
+        await attachMessages(uiState.selectedUid);
+      }
+    })();
 
     el("chat-search")?.addEventListener("input", (e) => {
       const q = String(e.target.value || "").trim().toLowerCase();
@@ -213,6 +213,9 @@ export const chatPage = {
         });
         input.value = "";
         input.focus();
+        const teacherUid = role === "teacher" ? user.id : uiState.selectedUid;
+        const peerUid = role !== "teacher" ? user.id : uiState.selectedUid;
+        await renderMessages(`${teacherUid}_${peerUid}`);
       } catch (err) {
         toast(err?.message || "Could not send message.", "bad");
       } finally {
@@ -220,6 +223,8 @@ export const chatPage = {
       }
     });
 
-    return stopListeners;
+    return () => {
+      stopListeners();
+    };
   }
 };

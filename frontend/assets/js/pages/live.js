@@ -1,5 +1,4 @@
-import { limit, orderBy, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { callFn, esc } from "../fb.js";
+import {callFn, esc} from "../fb.js";
 import {
   confirmAction,
   el,
@@ -32,8 +31,8 @@ export const livePage = {
     }
 
     const classes = cFilter
-      ? await fetchRows("live_classes", where("classId", "==", cFilter), orderBy("scheduledAt", "desc"), limit(40))
-      : await fetchRows("live_classes", orderBy("scheduledAt", "desc"), limit(40));
+      ? await fetchRows("live_classes", (q) => q.eq("class_id", cFilter).order("scheduled_at", {ascending: false}).limit(40))
+      : await fetchRows("live_classes", (q) => q.order("scheduled_at", {ascending: false}).limit(40));
 
     const nowMs = Date.now();
     const rowsHtml = classes

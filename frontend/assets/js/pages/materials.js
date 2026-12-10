@@ -1,22 +1,6 @@
-import {
-  addDoc,
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  limit,
-  orderBy,
-  serverTimestamp,
-  updateDoc,
-  where
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import {
-  deleteObject,
-  getDownloadURL,
-  ref,
-  uploadBytes
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
-import { callFn, db, esc, storage } from "../fb.js";
+import {callFn, esc, getSupabase} from "../fb.js";
+import {normalizeRow} from "../services/databaseService.js";
+import {deletePrivateFile, getSignedFileUrl, uploadPrivateFile} from "../services/storageService.js";
 import {
   confirmAction,
   el,
@@ -85,7 +69,7 @@ function friendlyFileType(mime, fileName) {
 }
 
 export const materialsPage = {
-  async render({ role, profile }) {
+  async render({role, profile}) {
     const isTeacher = role === "teacher";
     const cFilter = isTeacher
       ? uiState.classFilter === "all"
@@ -99,12 +83,26 @@ export const materialsPage = {
 
     const [materials, lessons] = await Promise.all([
       cFilter
-        ? fetchRows("materials", where("classId", "==", cFilter), orderBy("createdAt", "desc"), limit(60))
-        : fetchRows("materials", orderBy("createdAt", "desc"), limit(60)),
+        ? fetchRows("materials", (q) => q.eq("class_id", cFilter).order("created_at", {ascending: false}).limit(60))
+        : fetchRows("materials", (q) => q.order("created_at", {ascending: false}).limit(60)),
       cFilter
-        ? fetchRows("recorded_lessons", where("classId", "==", cFilter), orderBy("createdAt", "desc"), limit(60))
-        : fetchRows("recorded_lessons", orderBy("createdAt", "desc"), limit(60))
+        ? fetchRows("recorded_lessons", (q) => q.eq("class_id", cFilter).order("created_at", {ascending: false}).limit(60))
+        : fetchRows("recorded_lessons", (q) => q.order("created_at", {ascending: false}).limit(60))
     ]);
+
+    const matSignedUrls = await Promise.all(
+      materials.map((m) => (m.storagePath ? getSignedFileUrl("study-materials", m.storagePath) : Promise.resolve("")))
+    );
+    const matUrlMap = new Map(materials.map((m, idx) => [m.id, matSignedUrls[idx]]));
+
+    const lessonSignedUrls = await Promise.all(
+      lessons.map((l) =>
+        l.sourceType === "upload" && l.storagePath
+          ? getSignedFileUrl("recorded-lessons", l.storagePath)
+          : Promise.resolve(l.videoUrl || "")
+      )
+    );
+    const lessonUrlMap = new Map(lessons.map((l, idx) => [l.id, lessonSignedUrls[idx]]));
 
     const subjectsList = Array.from(
       new Set([...materials, ...lessons].map((x) => x.subjectName).filter(Boolean))
@@ -117,7 +115,7 @@ export const materialsPage = {
 
     const classOpts = [
       `<option value="all"${uiState.classFilter === "all" ? " selected" : ""}>All classes</option>`,
-      ...Array.from({ length: 10 }, (_, i) => i + 1).map(
+      ...Array.from({length: 10}, (_, i) => i + 1).map(
         (c) => `<option value="${c}"${String(uiState.classFilter) === String(c) ? " selected" : ""}>Class ${c}</option>`
       )
     ].join("");
@@ -138,6 +136,7 @@ export const materialsPage = {
               .map((m) => {
                 const ms = toMs(m.createdAt);
                 const isNew = ms !== null && ms >= recentThresholdMs;
+                const url = matUrlMap.get(m.id);
                 return (
                   `<div class="tx-action-row">` +
                   `<div>` +
@@ -146,7 +145,7 @@ export const materialsPage = {
                   `${m.description ? `<div class="small text-muted">${esc(m.description)}</div>` : ""}` +
                   `<div class="small text-muted">Added ${esc(fmtDate(m.createdAt))}</div>` +
                   `</div>` +
-                  `${m.fileUrl ? `<a class="btn btn-mark btn-sm" href="${esc(m.fileUrl)}" target="_blank" rel="noopener noreferrer">Open / Download</a>` : `<span class="small text-muted">Added by teacher</span>`}` +
+                  `${url ? `<a class="btn btn-mark btn-sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open / Download</a>` : `<span class="small text-muted">Added by teacher</span>`}` +
                   `</div>`
                 );
               })
@@ -159,6 +158,7 @@ export const materialsPage = {
               .map((l) => {
                 const ms = toMs(l.createdAt);
                 const isNew = ms !== null && ms >= recentThresholdMs;
+                const url = lessonUrlMap.get(l.id) || "";
                 return (
                   `<div class="tx-action-row">` +
                   `<div>` +
@@ -166,7 +166,7 @@ export const materialsPage = {
                   `<strong>${esc(l.title)}</strong>` +
                   `${l.description ? `<div class="small text-muted">${esc(l.description)}</div>` : ""}` +
                   `</div>` +
-                  `<button type="button" class="btn btn-mark btn-sm btn-watch-lesson" data-id="${esc(l.id)}" data-title="${esc(l.title)}" data-url="${esc(l.videoUrl)}" data-source="${esc(l.sourceType || "link")}">Watch lesson</button>` +
+                  `<button type="button" class="btn btn-mark btn-sm btn-watch-lesson" data-id="${esc(l.id)}" data-title="${esc(l.title)}" data-url="${esc(url)}" data-source="${esc(l.sourceType || "link")}">Watch lesson</button>` +
                   `</div>`
                 );
               })
@@ -179,8 +179,8 @@ export const materialsPage = {
         <div class="tx-toolbar">
           ${renderSegmentedTabs(
             [
-              { id: "materials", label: "Notes & Files" },
-              { id: "lessons", label: "Recorded Videos" }
+              {id: "materials", label: "Notes & Files"},
+              {id: "lessons", label: "Recorded Videos"}
             ],
             uiState.tab,
             "mat-tab"
@@ -194,8 +194,9 @@ export const materialsPage = {
     if (uiState.tab === "materials") {
       const visible = filterItems(materials);
       const rowsHtml = visible
-        .map(
-          (m) =>
+        .map((m) => {
+          const url = matUrlMap.get(m.id);
+          return (
             `<tr>` +
             `<td><strong>${esc(m.title)}</strong>${m.description ? `<div class="small text-muted">${esc(m.description)}</div>` : ""}</td>` +
             `<td>Class ${esc(m.classId)}</td>` +
@@ -203,11 +204,13 @@ export const materialsPage = {
             `<td>${esc(m.fileName || "File")}</td>` +
             `<td>${esc(fmtDate(m.createdAt))}</td>` +
             `<td class="text-nowrap">` +
-            `<a class="btn btn-outline-dark btn-sm me-1" href="${esc(m.fileUrl)}" target="_blank" rel="noopener">Download</a>` +
-            `${isTeacher ? `<button type="button" class="btn btn-outline-dark btn-sm me-1 btn-edit-mat" data-id="${esc(m.id)}">Edit</button><button type="button" class="btn btn-outline-danger btn-sm btn-del-mat" data-id="${esc(m.id)}" data-path="${esc(m.storagePath || "")}" data-title="${esc(m.title)}">Delete</button>` : ""}` +
+            `${url ? `<a class="btn btn-outline-dark btn-sm me-1" href="${esc(url)}" target="_blank" rel="noopener">Download</a>` : ""}` +
+            `<button type="button" class="btn btn-outline-dark btn-sm me-1 btn-edit-mat" data-id="${esc(m.id)}">Edit</button>` +
+            `<button type="button" class="btn btn-outline-danger btn-sm btn-del-mat" data-id="${esc(m.id)}" data-path="${esc(m.storagePath || "")}" data-title="${esc(m.title)}">Delete</button>` +
             `</td>` +
             `</tr>`
-        )
+          );
+        })
         .join("");
 
       contentHtml = renderTable(
@@ -218,8 +221,9 @@ export const materialsPage = {
     } else {
       const visible = filterItems(lessons);
       const rowsHtml = visible
-        .map(
-          (l) =>
+        .map((l) => {
+          const url = lessonUrlMap.get(l.id) || "";
+          return (
             `<tr>` +
             `<td><strong>${esc(l.title)}</strong>${l.description ? `<div class="small text-muted">${esc(l.description)}</div>` : ""}</td>` +
             `<td>Class ${esc(l.classId)}</td>` +
@@ -227,11 +231,13 @@ export const materialsPage = {
             `<td>${esc(l.durationText || "—")}</td>` +
             `<td>${esc(l.viewCount || 0)} views</td>` +
             `<td class="text-nowrap">` +
-            `<button type="button" class="btn btn-mark btn-sm me-1 btn-watch-lesson" data-id="${esc(l.id)}" data-title="${esc(l.title)}" data-url="${esc(l.videoUrl)}" data-source="${esc(l.sourceType || "link")}">Watch</button>` +
-            `${isTeacher ? `<button type="button" class="btn btn-outline-dark btn-sm me-1 btn-edit-lesson" data-id="${esc(l.id)}">Edit</button><button type="button" class="btn btn-outline-danger btn-sm btn-del-lesson" data-id="${esc(l.id)}" data-path="${esc(l.storagePath || "")}" data-title="${esc(l.title)}">Delete</button>` : ""}` +
+            `<button type="button" class="btn btn-mark btn-sm me-1 btn-watch-lesson" data-id="${esc(l.id)}" data-title="${esc(l.title)}" data-url="${esc(url)}" data-source="${esc(l.sourceType || "link")}">Watch</button>` +
+            `<button type="button" class="btn btn-outline-dark btn-sm me-1 btn-edit-lesson" data-id="${esc(l.id)}">Edit</button>` +
+            `<button type="button" class="btn btn-outline-danger btn-sm btn-del-lesson" data-id="${esc(l.id)}" data-path="${esc(l.storagePath || "")}" data-title="${esc(l.title)}">Delete</button>` +
             `</td>` +
             `</tr>`
-        )
+          );
+        })
         .join("");
 
       contentHtml = renderTable(
@@ -245,21 +251,19 @@ export const materialsPage = {
       <div class="tx-toolbar">
         ${renderSegmentedTabs(
           [
-            { id: "materials", label: "Study materials" },
-            { id: "lessons", label: "Recorded lessons" }
+            {id: "materials", label: "Study materials"},
+            {id: "lessons", label: "Recorded lessons"}
           ],
           uiState.tab,
           "mat-tab"
         )}
         <div class="d-flex flex-wrap gap-2">
-          ${isTeacher ? `<select id="mat-class" class="form-select" style="max-width:150px" aria-label="Filter by class">${classOpts}</select>` : ""}
+          <select id="mat-class" class="form-select" style="max-width:150px" aria-label="Filter by class">${classOpts}</select>
           <select id="mat-subj" class="form-select" style="max-width:170px" aria-label="Filter by subject">${subOpts}</select>
           ${
-            isTeacher
-              ? uiState.tab === "materials"
-                ? `<button type="button" class="btn btn-mark btn-sm" id="add-mat">Upload material</button>`
-                : `<button type="button" class="btn btn-mark btn-sm" id="add-lesson">Add recorded lesson</button>`
-              : ""
+            uiState.tab === "materials"
+              ? `<button type="button" class="btn btn-mark btn-sm" id="add-mat">Upload material</button>`
+              : `<button type="button" class="btn btn-mark btn-sm" id="add-lesson">Add recorded lesson</button>`
           }
         </div>
       </div>
@@ -267,8 +271,8 @@ export const materialsPage = {
     `;
   },
 
-  wire({ role, user }, navigate) {
-    const classOptions = Array.from({ length: 10 }, (_, i) => ({
+  wire({role, user}, navigate) {
+    const classOptions = Array.from({length: 10}, (_, i) => ({
       value: i + 1,
       label: `Class ${i + 1}`
     }));
@@ -298,7 +302,12 @@ export const materialsPage = {
         const source = btn.dataset.source;
 
         if (role === "student") {
-          callFn("recordLessonView", { lessonId }).catch(() => {});
+          callFn("recordLessonView", {lessonId}).catch(() => {});
+        }
+
+        if (!url) {
+          toast("Video link is unavailable.", "bad");
+          return;
         }
 
         if (source === "upload") {
@@ -341,24 +350,27 @@ export const materialsPage = {
 
           const c = Number(data.classId);
           const safeName = file.name.replace(/[^A-Za-z0-9._-]/g, "_");
-          const storagePath = `materials/${c}/${Date.now()}_${safeName}`;
-          const storageRef = ref(storage, storagePath);
-          await uploadBytes(storageRef, file, { contentType: mime });
-          const fileUrl = await getDownloadURL(storageRef);
+          const storagePath = `${c}/${Date.now()}_${safeName}`;
+          await uploadPrivateFile({
+            bucket: "study-materials",
+            path: storagePath,
+            file,
+            maxBytes: MAX_MATERIAL_BYTES
+          });
 
-          await addDoc(collection(db, "materials"), {
-            classId: c,
-            subjectName: String(data.subjectName || "").trim(),
+          const supabase = await getSupabase();
+          const {error} = await supabase.from("materials").insert({
+            class_id: c,
+            subject_name: String(data.subjectName || "").trim(),
             title: String(data.title || "").trim(),
             description: String(data.description || "").trim(),
-            fileName: file.name,
-            storagePath,
-            fileUrl,
-            mimeType: mime,
-            sizeBytes: file.size,
-            uploadedBy: user.uid,
-            createdAt: serverTimestamp()
+            file_name: file.name,
+            storage_path: storagePath,
+            mime_type: mime,
+            size_bytes: file.size,
+            uploaded_by: user.id
           });
+          if (error) throw new Error(error.message || "Could not save study material.");
         }
       });
     });
@@ -387,37 +399,43 @@ export const materialsPage = {
           if (file) {
             if (file.size > 100 * 1024 * 1024) throw new Error("Video must be 100 MB or less.");
             const safeName = file.name.replace(/[^A-Za-z0-9._-]/g, "_");
-            storagePath = `recorded_lessons/${c}/${Date.now()}_${safeName}`;
-            const sRef = ref(storage, storagePath);
-            await uploadBytes(sRef, file, { contentType: file.type || "video/mp4" });
-            videoUrl = await getDownloadURL(sRef);
+            storagePath = `${c}/${Date.now()}_${safeName}`;
+            await uploadPrivateFile({
+              bucket: "recorded-lessons",
+              path: storagePath,
+              file,
+              maxBytes: 100 * 1024 * 1024
+            });
+            videoUrl = "";
             sourceType = "upload";
           } else if (!/^https?:\/\//i.test(videoUrl)) {
             throw new Error("Provide a valid http(s) video link or upload a video file.");
           }
 
-          await addDoc(collection(db, "recorded_lessons"), {
-            classId: c,
-            subjectName: String(data.subjectName || "").trim(),
+          const supabase = await getSupabase();
+          const {error} = await supabase.from("recorded_lessons").insert({
+            class_id: c,
+            subject_name: String(data.subjectName || "").trim(),
             title: String(data.title || "").trim(),
-            durationText: String(data.durationText || "").trim(),
+            duration_text: String(data.durationText || "").trim(),
             description: String(data.description || "").trim(),
-            sourceType,
-            videoUrl,
-            storagePath,
-            viewCount: 0,
-            uploadedBy: user.uid,
-            createdAt: serverTimestamp()
+            source_type: sourceType,
+            video_url: videoUrl,
+            storage_path: storagePath,
+            view_count: 0,
+            uploaded_by: user.id
           });
+          if (error) throw new Error(error.message || "Could not save recorded lesson.");
         }
       });
     });
 
     document.querySelectorAll(".btn-edit-mat").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        const snap = await getDoc(doc(db, "materials", btn.dataset.id));
-        if (!snap.exists()) return;
-        const m = snap.data();
+        const supabase = await getSupabase();
+        const {data: raw} = await supabase.from("materials").select("*").eq("id", btn.dataset.id).maybeSingle();
+        if (!raw) return;
+        const m = normalizeRow(raw);
         openModal({
           title: "Edit study material",
           submitLabel: "Save changes",
@@ -428,13 +446,16 @@ export const materialsPage = {
             field("title", "Title", "text", 'maxlength="140"', m.title || "") +
             textareaField("description", "Description (optional)", m.description || "", 'maxlength="500"', false),
           onSubmit: async (data) => {
-            await updateDoc(doc(db, "materials", btn.dataset.id), {
-              classId: Number(data.classId),
-              subjectName: String(data.subjectName || "").trim(),
-              title: String(data.title || "").trim(),
-              description: String(data.description || "").trim(),
-              updatedAt: serverTimestamp()
-            });
+            const {error} = await supabase
+              .from("materials")
+              .update({
+                class_id: Number(data.classId),
+                subject_name: String(data.subjectName || "").trim(),
+                title: String(data.title || "").trim(),
+                description: String(data.description || "").trim()
+              })
+              .eq("id", btn.dataset.id);
+            if (error) throw new Error(error.message || "Could not update material.");
           }
         });
       });
@@ -442,9 +463,10 @@ export const materialsPage = {
 
     document.querySelectorAll(".btn-edit-lesson").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        const snap = await getDoc(doc(db, "recorded_lessons", btn.dataset.id));
-        if (!snap.exists()) return;
-        const l = snap.data();
+        const supabase = await getSupabase();
+        const {data: raw} = await supabase.from("recorded_lessons").select("*").eq("id", btn.dataset.id).maybeSingle();
+        if (!raw) return;
+        const l = normalizeRow(raw);
         openModal({
           title: "Edit recorded lesson",
           submitLabel: "Save changes",
@@ -458,21 +480,21 @@ export const materialsPage = {
             (l.sourceType !== "upload" ? field("videoUrl", "Video URL", "url", 'placeholder="https://..."', l.videoUrl || "") : ""),
           onSubmit: async (data) => {
             const patch = {
-              classId: Number(data.classId),
-              subjectName: String(data.subjectName || "").trim(),
+              class_id: Number(data.classId),
+              subject_name: String(data.subjectName || "").trim(),
               title: String(data.title || "").trim(),
-              durationText: String(data.durationText || "").trim(),
-              description: String(data.description || "").trim(),
-              updatedAt: serverTimestamp()
+              duration_text: String(data.durationText || "").trim(),
+              description: String(data.description || "").trim()
             };
             if (l.sourceType !== "upload") {
               const url = String(data.videoUrl || "").trim();
               if (!/^https?:\/\//i.test(url)) {
                 throw new Error("Provide a valid http(s) video link.");
               }
-              patch.videoUrl = url;
+              patch.video_url = url;
             }
-            await updateDoc(doc(db, "recorded_lessons", btn.dataset.id), patch);
+            const {error} = await supabase.from("recorded_lessons").update(patch).eq("id", btn.dataset.id);
+            if (error) throw new Error(error.message || "Could not update lesson.");
           }
         });
       });
@@ -488,9 +510,14 @@ export const materialsPage = {
         });
         if (!ok) return;
         if (btn.dataset.path) {
-          await deleteObject(ref(storage, btn.dataset.path)).catch(() => {});
+          await deletePrivateFile("study-materials", btn.dataset.path);
         }
-        await deleteDoc(doc(db, "materials", btn.dataset.id));
+        const supabase = await getSupabase();
+        const {error} = await supabase.from("materials").delete().eq("id", btn.dataset.id);
+        if (error) {
+          toast(error.message || "Could not delete material.", "bad");
+          return;
+        }
         toast("Material deleted.", "ok");
         await navigate();
       });
@@ -506,9 +533,14 @@ export const materialsPage = {
         });
         if (!ok) return;
         if (btn.dataset.path) {
-          await deleteObject(ref(storage, btn.dataset.path)).catch(() => {});
+          await deletePrivateFile("recorded-lessons", btn.dataset.path);
         }
-        await deleteDoc(doc(db, "recorded_lessons", btn.dataset.id));
+        const supabase = await getSupabase();
+        const {error} = await supabase.from("recorded_lessons").delete().eq("id", btn.dataset.id);
+        if (error) {
+          toast(error.message || "Could not delete lesson.", "bad");
+          return;
+        }
         toast("Recorded lesson deleted.", "ok");
         await navigate();
       });

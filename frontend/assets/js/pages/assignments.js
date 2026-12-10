@@ -1,21 +1,6 @@
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  limit,
-  orderBy,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import {
-  getDownloadURL,
-  ref,
-  uploadBytes
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
-import { callFn, db, esc, storage } from "../fb.js";
+import {callFn, esc, getSupabase} from "../fb.js";
+import {normalizeRow} from "../services/databaseService.js";
+import {deletePrivateFile, getSignedFileUrl, uploadPrivateFile} from "../services/storageService.js";
 import {
   confirmAction,
   el,
@@ -42,29 +27,38 @@ const uiState = {
   drafts: new Map()
 };
 
+function makeId() {
+  return crypto.randomUUID().replace(/-/g, "");
+}
+
 export const assignmentsPage = {
-  async render({ role, user, profile }) {
+  async render({role, user, profile}) {
     const isTeacher = role === "teacher";
 
     if (isTeacher && uiState.inspectAssignment) {
       const assign = uiState.inspectAssignment;
       const subs = await fetchRows(
         "assignment_submissions",
-        where("assignmentId", "==", assign.id),
-        orderBy("submittedAt", "desc")
+        (q) => q.eq("assignment_id", assign.id).order("submitted_at", {ascending: false})
+      );
+
+      const subUrls = await Promise.all(
+        subs.map((s) => (s.storagePath ? getSignedFileUrl("assignment-submissions", s.storagePath) : Promise.resolve("")))
       );
 
       const rowsHtml = subs
-        .map(
-          (s) =>
+        .map((s, idx) => {
+          const url = subUrls[idx];
+          return (
             `<tr>` +
             `<td><strong>${esc(s.studentName || s.studentUid)}</strong></td>` +
             `<td>${esc(fmtDateTime(s.submittedAt))} ${s.isLate ? '<span class="pill warn">Late</span>' : '<span class="pill ok">On time</span>'}</td>` +
-            `<td>${s.textAnswer ? `<div class="small">${esc(s.textAnswer)}</div>` : ""}${s.fileUrl ? `<a class="small" href="${esc(s.fileUrl)}" target="_blank" rel="noopener">${esc(s.fileName || "Download attachment")}</a>` : (!s.textAnswer ? "—" : "")}</td>` +
+            `<td>${s.textAnswer ? `<div class="small">${esc(s.textAnswer)}</div>` : ""}${url ? `<a class="small" href="${esc(url)}" target="_blank" rel="noopener">${esc(s.fileName || "Download attachment")}</a>` : (!s.textAnswer ? "—" : "")}</td>` +
             `<td>${s.status === "graded" ? `<strong>${esc(s.marks)} / ${esc(assign.maxMarks || 100)}</strong><div class="small text-muted">${esc(s.feedback || "")}</div>` : '<span class="pill warn">Pending</span>'}</td>` +
             `<td><button type="button" class="btn btn-mark btn-sm btn-grade-sub" data-id="${esc(s.id)}" data-name="${esc(s.studentName)}" data-marks="${esc(s.marks ?? "")}" data-feedback="${esc(s.feedback || "")}" data-max="${esc(assign.maxMarks || 100)}">${s.status === "graded" ? "Edit grade" : "Grade"}</button></td>` +
             `</tr>`
-        )
+          );
+        })
         .join("");
 
       return `
@@ -90,18 +84,22 @@ export const assignmentsPage = {
     }
 
     const assignments = cFilter
-      ? await fetchRows("assignments", where("classId", "==", cFilter), orderBy("deadline", "asc"), limit(50))
-      : await fetchRows("assignments", orderBy("deadline", "asc"), limit(50));
+      ? await fetchRows("assignments", (q) => q.eq("class_id", cFilter).order("deadline", {ascending: true}).limit(50))
+      : await fetchRows("assignments", (q) => q.order("deadline", {ascending: true}).limit(50));
+
+    const attachmentUrls = await Promise.all(
+      assignments.map((a) => (a.attachmentPath ? getSignedFileUrl("assignments-teacher", a.attachmentPath) : Promise.resolve("")))
+    );
+    const urlMap = new Map(assignments.map((a, idx) => [a.id, attachmentUrls[idx]]));
 
     let mySubMap = new Map();
     if (!isTeacher) {
-      const subs = await fetchRows("assignment_submissions", where("studentUid", "==", user.uid));
+      const subs = await fetchRows("assignment_submissions", (q) => q.eq("student_uid", user.id));
       mySubMap = new Map(subs.map((s) => [s.assignmentId, s]));
     }
 
     const nowMs = Date.now();
     if (!isTeacher) {
-      // Show pending work first, then submitted waiting review, then reviewed/closed
       const studentSorted = [...assignments].sort((a, b) => {
         const rank = (item) => {
           const sub = mySubMap.get(item.id);
@@ -121,6 +119,7 @@ export const assignmentsPage = {
               const pastDue = deadlineMs !== null && nowMs > deadlineMs;
               const sub = mySubMap.get(a.id);
               const canSubmit = !sub && (!pastDue || a.allowLateSubmission);
+              const attUrl = urlMap.get(a.id);
 
               let statusPill = `<span class="pill warn">Pending — needs your answer</span>`;
               if (sub) {
@@ -147,7 +146,7 @@ export const assignmentsPage = {
                   <div class="small text-muted mb-3">Due date: <strong>${esc(fmtDateTime(a.deadline))}</strong></div>
                   ${sub?.feedback ? `<div class="p-2 border rounded small mb-3" style="background:var(--bg)"><strong>Teacher feedback:</strong> ${esc(sub.feedback)}</div>` : ""}
                   <div class="d-flex flex-wrap gap-2">
-                    ${a.attachmentUrl ? `<a class="btn btn-outline-dark btn-sm" href="${esc(a.attachmentUrl)}" target="_blank" rel="noopener">Open teacher file</a>` : ""}
+                    ${attUrl ? `<a class="btn btn-outline-dark btn-sm" href="${esc(attUrl)}" target="_blank" rel="noopener">Open teacher file</a>` : ""}
                     ${canSubmit ? `<button type="button" class="btn btn-mark btn-sm btn-submit-assign" data-id="${esc(a.id)}" data-title="${esc(a.title)}">Send homework</button>` : ""}
                   </div>
                 </div>
@@ -163,17 +162,18 @@ export const assignmentsPage = {
       .map((a) => {
         const deadlineMs = toMs(a.deadline);
         const pastDue = deadlineMs !== null && nowMs > deadlineMs;
+        const attUrl = urlMap.get(a.id);
 
         return (
           `<tr>` +
-          `<td><strong>${esc(a.title)}</strong>${a.instructions ? `<div class="small text-muted">${esc(a.instructions.slice(0, 120))}</div>` : ""}${a.attachmentUrl ? `<a class="small d-block mt-1" href="${esc(a.attachmentUrl)}" target="_blank" rel="noopener">Attachment: ${esc(a.attachmentName || "File")}</a>` : ""}</td>` +
+          `<td><strong>${esc(a.title)}</strong>${a.instructions ? `<div class="small text-muted">${esc(a.instructions.slice(0, 120))}</div>` : ""}${attUrl ? `<a class="small d-block mt-1" href="${esc(attUrl)}" target="_blank" rel="noopener">Attachment: ${esc(a.attachmentName || "File")}</a>` : ""}</td>` +
           `<td>Class ${esc(a.classId)}</td>` +
           `<td>${esc(a.subjectName || "—")}</td>` +
           `<td>${esc(fmtDateTime(a.deadline))}${pastDue ? ' <span class="pill warn">Past due</span>' : ""}<div class="small text-muted">${a.allowLateSubmission ? "Late allowed" : "Strict deadline"}</div></td>` +
           `<td class="text-nowrap">` +
           `<button type="button" class="btn btn-mark btn-sm me-1 btn-view-subs" data-id="${esc(a.id)}">Submissions</button>` +
           `<button type="button" class="btn btn-outline-dark btn-sm me-1 btn-edit-assign" data-id="${esc(a.id)}">Edit</button>` +
-          `<button type="button" class="btn btn-outline-danger btn-sm btn-del-assign" data-id="${esc(a.id)}" data-title="${esc(a.title)}">Delete</button>` +
+          `<button type="button" class="btn btn-outline-danger btn-sm btn-del-assign" data-id="${esc(a.id)}" data-path="${esc(a.attachmentPath || "")}" data-title="${esc(a.title)}">Delete</button>` +
           `</td>` +
           `</tr>`
         );
@@ -182,7 +182,7 @@ export const assignmentsPage = {
 
     const classOpts = [
       `<option value="all"${uiState.classFilter === "all" ? " selected" : ""}>All classes</option>`,
-      ...Array.from({ length: 10 }, (_, i) => i + 1).map(
+      ...Array.from({length: 10}, (_, i) => i + 1).map(
         (c) => `<option value="${c}"${String(uiState.classFilter) === String(c) ? " selected" : ""}>Class ${c}</option>`
       )
     ].join("");
@@ -196,8 +196,8 @@ export const assignmentsPage = {
     return `${toolbar}${renderTable(["Assignment", "Class", "Subject", "Deadline", "Actions"], rowsHtml, "No assignments found.")}`;
   },
 
-  wire({ role, user, profile }, navigate) {
-    const classOptions = Array.from({ length: 10 }, (_, i) => ({
+  wire({role, user, profile}, navigate) {
+    const classOptions = Array.from({length: 10}, (_, i) => ({
       value: i + 1,
       label: `Class ${i + 1}`
     }));
@@ -253,46 +253,50 @@ export const assignmentsPage = {
             `<input class="form-control mb-2" id="asg-file" type="file" accept=".pdf,.png,.jpg,.jpeg,.doc,.docx">`,
           onSubmit: async (data, formEl) => {
             const c = Number(data.classId);
-            const assignRef = doc(collection(db, "assignments"));
+            const assignId = makeId();
             const file = formEl.querySelector("#asg-file")?.files?.[0];
-            let attachmentUrl = "";
             let attachmentPath = "";
             let attachmentName = "";
 
             if (file) {
               if (file.size > 10 * 1024 * 1024) throw new Error("Attachment must be 10 MB or less.");
               const safe = file.name.replace(/[^A-Za-z0-9._-]/g, "_");
-              attachmentPath = `assignments/${c}/${assignRef.id}/teacher/${safe}`;
-              const sRef = ref(storage, attachmentPath);
-              await uploadBytes(sRef, file, { contentType: file.type || "application/pdf" });
-              attachmentUrl = await getDownloadURL(sRef);
+              attachmentPath = `${c}/${assignId}/${safe}`;
+              await uploadPrivateFile({
+                bucket: "assignments-teacher",
+                path: attachmentPath,
+                file,
+                maxBytes: 10 * 1024 * 1024
+              });
               attachmentName = file.name;
             }
 
             const deadlineIso = new Date(data.deadline).toISOString();
-            await setDoc(assignRef, {
-              classId: c,
-              subjectName: String(data.subjectName || "").trim(),
+            const supabase = await getSupabase();
+            const {error} = await supabase.from("assignments").insert({
+              id: assignId,
+              class_id: c,
+              subject_name: String(data.subjectName || "").trim(),
               title: String(data.title || "").trim(),
               instructions: String(data.instructions || "").trim(),
               deadline: deadlineIso,
-              maxMarks: Number(data.maxMarks || 100),
-              allowLateSubmission: Boolean(formEl.querySelector("#allowLate")?.checked),
-              attachmentUrl,
-              attachmentPath,
-              attachmentName,
-              createdBy: user.uid,
-              createdAt: serverTimestamp()
+              max_marks: Number(data.maxMarks || 100),
+              allow_late_submission: Boolean(formEl.querySelector("#allowLate")?.checked),
+              attachment_path: attachmentPath,
+              attachment_name: attachmentName,
+              created_by: user.id
             });
+            if (error) throw new Error(error.message || "Could not create assignment.");
           }
         });
       });
 
       document.querySelectorAll(".btn-view-subs").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          const snap = await getDoc(doc(db, "assignments", btn.dataset.id));
-          if (snap.exists()) {
-            uiState.inspectAssignment = { id: snap.id, ...snap.data() };
+          const supabase = await getSupabase();
+          const {data} = await supabase.from("assignments").select("*").eq("id", btn.dataset.id).maybeSingle();
+          if (data) {
+            uiState.inspectAssignment = normalizeRow(data);
             await navigate();
           }
         });
@@ -300,9 +304,10 @@ export const assignmentsPage = {
 
       document.querySelectorAll(".btn-edit-assign").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          const snap = await getDoc(doc(db, "assignments", btn.dataset.id));
-          if (!snap.exists()) return;
-          const a = snap.data();
+          const supabase = await getSupabase();
+          const {data: raw} = await supabase.from("assignments").select("*").eq("id", btn.dataset.id).maybeSingle();
+          if (!raw) return;
+          const a = normalizeRow(raw);
           openModal({
             title: "Edit assignment",
             submitLabel: "Save changes",
@@ -318,16 +323,19 @@ export const assignmentsPage = {
               `</div>` +
               `<div class="form-check mb-2"><input class="form-check-input" type="checkbox" id="editAllowLate" ${a.allowLateSubmission ? "checked" : ""}><label class="form-check-label" for="editAllowLate">Allow late submissions</label></div>`,
             onSubmit: async (data, formEl) => {
-              await updateDoc(doc(db, "assignments", btn.dataset.id), {
-                classId: Number(data.classId),
-                subjectName: String(data.subjectName || "").trim(),
-                title: String(data.title || "").trim(),
-                instructions: String(data.instructions || "").trim(),
-                deadline: new Date(data.deadline).toISOString(),
-                maxMarks: Number(data.maxMarks || 100),
-                allowLateSubmission: Boolean(formEl.querySelector("#editAllowLate")?.checked),
-                updatedAt: serverTimestamp()
-              });
+              const {error} = await supabase
+                .from("assignments")
+                .update({
+                  class_id: Number(data.classId),
+                  subject_name: String(data.subjectName || "").trim(),
+                  title: String(data.title || "").trim(),
+                  instructions: String(data.instructions || "").trim(),
+                  deadline: new Date(data.deadline).toISOString(),
+                  max_marks: Number(data.maxMarks || 100),
+                  allow_late_submission: Boolean(formEl.querySelector("#editAllowLate")?.checked)
+                })
+                .eq("id", btn.dataset.id);
+              if (error) throw new Error(error.message || "Could not update assignment.");
             }
           });
         });
@@ -342,7 +350,15 @@ export const assignmentsPage = {
             danger: true
           });
           if (!ok) return;
-          await deleteDoc(doc(db, "assignments", btn.dataset.id));
+          if (btn.dataset.path) {
+            await deletePrivateFile("assignments-teacher", btn.dataset.path);
+          }
+          const supabase = await getSupabase();
+          const {error} = await supabase.from("assignments").delete().eq("id", btn.dataset.id);
+          if (error) {
+            toast(error.message || "Could not delete assignment.", "bad");
+            return;
+          }
           toast("Assignment deleted.", "ok");
           await navigate();
         });
@@ -350,7 +366,6 @@ export const assignmentsPage = {
       return;
     }
 
-    // Student submit flow (preserves draft text across temporary errors + confirms clearly)
     document.querySelectorAll(".btn-submit-assign").forEach((btn) => {
       btn.addEventListener("click", () => {
         const assignmentId = btn.dataset.id;
@@ -374,19 +389,16 @@ export const assignmentsPage = {
 
             let filePayload = {};
             if (file) {
-              if (file.size > MAX_STUDENT_BYTES) {
-                throw new Error("That file is larger than 5 MB. Choose a smaller photo or PDF.");
-              }
-              if (!ALLOWED_STUDENT_MIMES.has(file.type)) {
-                throw new Error("Only PDF, JPG, or PNG files are allowed.");
-              }
               const safe = file.name.replace(/[^A-Za-z0-9._-]/g, "_");
-              const storagePath = `assignments/${Number(profile.classId)}/${assignmentId}/submissions/${user.uid}/${safe}`;
-              const sRef = ref(storage, storagePath);
-              await uploadBytes(sRef, file, { contentType: file.type });
-              const fileUrl = await getDownloadURL(sRef);
+              const storagePath = `${Number(profile.classId)}/${assignmentId}/${user.id}/${safe}`;
+              await uploadPrivateFile({
+                bucket: "assignment-submissions",
+                path: storagePath,
+                file,
+                maxBytes: MAX_STUDENT_BYTES,
+                allowedMimes: ALLOWED_STUDENT_MIMES
+              });
               filePayload = {
-                fileUrl,
                 storagePath,
                 fileName: file.name,
                 mimeType: file.type,

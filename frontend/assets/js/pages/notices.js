@@ -1,5 +1,4 @@
-import { deleteDoc, doc, limit, orderBy, where } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { callFn, db, esc } from "../fb.js";
+import {callFn, esc, getSupabase} from "../fb.js";
 import {
   confirmAction,
   el,
@@ -10,20 +9,21 @@ import {
   openModal,
   selectField,
   textareaField,
-  toast
+  toast,
+  toMs
 } from "../ui.js";
 
 export const noticesPage = {
-  async render({ role, profile }) {
+  async render({role, profile}) {
     const isTeacher = role === "teacher";
 
     if (!isTeacher) {
       const cId = Number(profile.classId);
       const hasClass = Number.isInteger(cId) && cId >= 1 && cId <= 10;
       const notices = hasClass
-        ? await fetchRows("announcements", where("targetClassId", "in", ["all", cId]), limit(30))
-        : await fetchRows("announcements", where("targetClassId", "==", "all"), limit(30));
-      notices.sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+        ? await fetchRows("announcements", (q) => q.in("target_class_id", ["all", String(cId)]).limit(30))
+        : await fetchRows("announcements", (q) => q.eq("target_class_id", "all").limit(30));
+      notices.sort((a, b) => (toMs(b.createdAt) || 0) - (toMs(a.createdAt) || 0));
 
       const noticeRows = notices.length
         ? notices
@@ -41,7 +41,7 @@ export const noticesPage = {
       return `<div class="mb-3"><a class="btn btn-outline-secondary btn-sm" href="#home">Back to Home</a></div><div class="tbl">${noticeRows}</div>`;
     }
 
-    const notices = await fetchRows("announcements", orderBy("createdAt", "desc"), limit(40));
+    const notices = await fetchRows("announcements", (q) => q.order("created_at", {ascending: false}).limit(40));
     const listHtml = notices.length
       ? notices
           .map(
@@ -62,12 +62,12 @@ export const noticesPage = {
     return `<div class="mb-3"><button type="button" class="btn btn-mark" id="add-notice">New announcement</button></div><div class="tbl">${listHtml}</div>`;
   },
 
-  wire({ role }, navigate) {
+  wire({role}, navigate) {
     if (role !== "teacher") return;
 
     const targetOpts = [
-      { value: "all", label: "Everyone (Classes 1-10)" },
-      ...Array.from({ length: 10 }, (_, i) => ({ value: i + 1, label: `Class ${i + 1} only` }))
+      {value: "all", label: "Everyone (Classes 1-10)"},
+      ...Array.from({length: 10}, (_, i) => ({value: i + 1, label: `Class ${i + 1} only`}))
     ];
 
     el("add-notice")?.addEventListener("click", () => {
@@ -98,7 +98,12 @@ export const noticesPage = {
           danger: true
         });
         if (!ok) return;
-        await deleteDoc(doc(db, "announcements", btn.dataset.id));
+        const supabase = await getSupabase();
+        const {error} = await supabase.from("announcements").delete().eq("id", btn.dataset.id);
+        if (error) {
+          toast(error.message || "Could not delete announcement.", "bad");
+          return;
+        }
         toast("Announcement deleted.", "ok");
         await navigate();
       });

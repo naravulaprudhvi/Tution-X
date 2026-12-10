@@ -1,30 +1,11 @@
-import {
-  addDoc,
-  collection,
-  deleteDoc,
-  doc,
-  orderBy,
-  serverTimestamp,
-  setDoc,
-  updateDoc
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { db, esc } from "../fb.js";
-import {
-  confirmAction,
-  el,
-  fetchRows,
-  field,
-  openModal,
-  renderTable,
-  selectField,
-  toast
-} from "../ui.js";
+import {esc, getSupabase} from "../fb.js";
+import {confirmAction, el, fetchRows, field, openModal, renderTable, selectField, toast} from "../ui.js";
 
 export const classesPage = {
   async render() {
     const [classes, subjects] = await Promise.all([
-      fetchRows("classes", orderBy("name")),
-      fetchRows("subjects", orderBy("classId"), orderBy("name"))
+      fetchRows("classes", (q) => q.order("name", {ascending: true})),
+      fetchRows("subjects", (q) => q.order("class_id", {ascending: true}).order("name", {ascending: true}))
     ]);
 
     const classRows = classes
@@ -79,8 +60,8 @@ export const classesPage = {
     `;
   },
 
-  wire({ user, profile }, navigate) {
-    const classOptions = Array.from({ length: 10 }, (_, i) => ({
+  wire({user, profile}, navigate) {
+    const classOptions = Array.from({length: 10}, (_, i) => ({
       value: i + 1,
       label: `Class ${i + 1}`
     }));
@@ -98,13 +79,15 @@ export const classesPage = {
           const name = String(data.name || "").trim();
           const c = Number(data.classId);
           if (!name) throw new Error("Enter a class name.");
-          await setDoc(doc(db, "classes", `class_${c}`), {
-            classId: c,
+          const supabase = await getSupabase();
+          const {error} = await supabase.from("classes").upsert({
+            id: `class_${c}`,
+            class_id: c,
             name,
             section: String(data.section || "").trim(),
-            teacherUid: user.uid,
-            createdAt: serverTimestamp()
+            teacher_uid: user.id
           });
+          if (error) throw new Error(error.message || "Could not save class.");
         }
       });
     });
@@ -123,14 +106,15 @@ export const classesPage = {
           const name = String(data.name || "").trim();
           const c = Number(data.classId);
           if (!name) throw new Error("Enter a subject name.");
-          await addDoc(collection(db, "subjects"), {
-            classId: c,
+          const supabase = await getSupabase();
+          const {error} = await supabase.from("subjects").insert({
+            class_id: c,
             name,
             code: String(data.code || "").trim(),
-            teacherUid: user.uid,
-            teacherName: String(data.teacherName || profile?.name || "Teacher").trim(),
-            createdAt: serverTimestamp()
+            teacher_uid: user.id,
+            teacher_name: String(data.teacherName || profile?.name || "Teacher").trim()
           });
+          if (error) throw new Error(error.message || "Could not add subject.");
         }
       });
     });
@@ -147,11 +131,12 @@ export const classesPage = {
           onSubmit: async (data) => {
             const name = String(data.name || "").trim();
             if (!name) throw new Error("Enter a class name.");
-            await updateDoc(doc(db, "classes", btn.dataset.id), {
-              name,
-              section: String(data.section || "").trim(),
-              updatedAt: serverTimestamp()
-            });
+            const supabase = await getSupabase();
+            const {error} = await supabase
+              .from("classes")
+              .update({name, section: String(data.section || "").trim()})
+              .eq("id", btn.dataset.id);
+            if (error) throw new Error(error.message || "Could not update class.");
           }
         });
       });
@@ -171,13 +156,17 @@ export const classesPage = {
           onSubmit: async (data) => {
             const name = String(data.name || "").trim();
             if (!name) throw new Error("Enter a subject name.");
-            await updateDoc(doc(db, "subjects", btn.dataset.id), {
-              classId: Number(data.classId),
-              name,
-              code: String(data.code || "").trim(),
-              teacherName: String(data.teacherName || profile?.name || "Teacher").trim(),
-              updatedAt: serverTimestamp()
-            });
+            const supabase = await getSupabase();
+            const {error} = await supabase
+              .from("subjects")
+              .update({
+                class_id: Number(data.classId),
+                name,
+                code: String(data.code || "").trim(),
+                teacher_name: String(data.teacherName || profile?.name || "Teacher").trim()
+              })
+              .eq("id", btn.dataset.id);
+            if (error) throw new Error(error.message || "Could not update subject.");
           }
         });
       });
@@ -192,7 +181,12 @@ export const classesPage = {
           danger: true
         });
         if (!ok) return;
-        await deleteDoc(doc(db, "classes", btn.dataset.id));
+        const supabase = await getSupabase();
+        const {error} = await supabase.from("classes").delete().eq("id", btn.dataset.id);
+        if (error) {
+          toast(error.message || "Could not delete class.", "bad");
+          return;
+        }
         toast("Class deleted.", "ok");
         await navigate();
       });
@@ -207,7 +201,12 @@ export const classesPage = {
           danger: true
         });
         if (!ok) return;
-        await deleteDoc(doc(db, "subjects", btn.dataset.id));
+        const supabase = await getSupabase();
+        const {error} = await supabase.from("subjects").delete().eq("id", btn.dataset.id);
+        if (error) {
+          toast(error.message || "Could not delete subject.", "bad");
+          return;
+        }
         toast("Subject deleted.", "ok");
         await navigate();
       });

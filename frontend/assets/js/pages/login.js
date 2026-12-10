@@ -1,16 +1,19 @@
-import { AUTH_EMULATOR_URL, auth, db, isLocalEmulator } from "../fb.js";
 import {
-  onAuthStateChanged,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  signOut
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+  getCurrentSession,
+  fetchOwnProfile,
+  isLocalHost,
+  sendPasswordReset,
+  signInWithEmail,
+  signOutAccount,
+  subscribeAuthChanges,
+  updatePassword
+} from "../services/authService.js";
 
 const el = (id) => document.getElementById(id);
 
 let authCheckInFlight = false;
 let signInInFlight = false;
+let recoveryMode = false;
 
 function setFeedback(text, isSuccess = false) {
   const node = el("msg");
@@ -23,124 +26,154 @@ function resolveLoginEmail(rawIdentifier) {
   const trimmed = String(rawIdentifier || "").trim();
   if (!trimmed) return "";
   if (trimmed.includes("@")) return trimmed.toLowerCase();
-  if (isLocalEmulator && /^[a-z0-9._-]+$/i.test(trimmed)) {
+  if (isLocalHost && /^[a-z0-9._-]+$/i.test(trimmed)) {
     return `${trimmed.toLowerCase()}@tutionx.test`;
   }
   return trimmed;
 }
 
-async function isAuthEmulatorReachable() {
-  if (!isLocalEmulator) return true;
-  try {
-    const res = await fetch(`${AUTH_EMULATOR_URL}/`, { method: "GET" });
-    return res.ok;
-  } catch {
-    return false;
+function mapSupabaseAuthError(err) {
+  const msg = String(err?.message || "").toLowerCase();
+  const status = Number(err?.status || 0);
+  if (msg.includes("supabase is not configured")) {
+    return "Supabase configuration is missing. Set SUPABASE_URL and SUPABASE_ANON_KEY in .env or services/supabaseConfig.js.";
   }
-}
-
-async function mapSignInError(err) {
-  const code = err?.code || "unknown";
-  console.warn("[TutionX Auth] Sign-in failed", { code, isLocalEmulator });
-  if (code.startsWith("auth/api-key-not-valid") || code === "auth/invalid-api-key") {
-    return "Firebase web configuration is invalid for this environment. Update frontend/assets/js/firebase-config.js with your production Firebase config.";
+  if (msg.includes("failed to fetch") || msg.includes("network") || status === 0) {
+    return "Network error while contacting authentication server. Check your connection and try again.";
   }
-  if (code === "auth/unauthorized-domain") {
-    return "This domain is not authorized in Firebase Authentication. Add it under Authentication > Settings > Authorized domains.";
-  }
-  if (code === "auth/operation-not-allowed") {
-    return "Email/Password sign-in is not enabled in Firebase Authentication.";
-  }
-  if (code === "auth/network-request-failed") {
-    if (isLocalEmulator && !(await isAuthEmulatorReachable())) {
-      return "Cannot reach the local Firebase Auth Emulator (127.0.0.1:9099). Start local services with \"npm run dev\" and try again.";
-    }
-    return "Network error. Check your connection and try again.";
-  }
-  if (code === "auth/too-many-requests") {
+  if (msg.includes("rate limit") || status === 429) {
     return "Too many failed attempts. Wait a few minutes and try again.";
   }
-  if (code === "auth/user-disabled") {
+  if (msg.includes("banned") || msg.includes("disabled")) {
     return "Your account has been disabled. Contact your teacher.";
   }
-  if (code === "auth/invalid-email") {
-    return isLocalEmulator
-      ? "Enter a valid email address or student username."
-      : "Enter your full email address (e.g. name@example.com).";
-  }
-  if (code === "auth/user-not-found") {
-    return "No account found for this email or username. Contact your teacher.";
-  }
-  if (code === "auth/wrong-password" || code === "auth/invalid-credential") {
+  if (msg.includes("invalid login credentials")) {
     return "Incorrect email or password. Check both and try again.";
   }
-  return "Sign-in failed. Check your credentials and try again.";
+  if (msg.includes("email not confirmed")) {
+    return "Your account email is not confirmed yet. Contact your teacher.";
+  }
+  return err?.message || "Sign-in failed. Check your credentials and try again.";
 }
 
-async function verifyActiveProfileAndRole(user) {
-  const tokenResult = await user.getIdTokenResult(true);
-  const role = tokenResult?.claims?.role;
-  if (role !== "teacher" && role !== "student") {
-    return { ok: false, reason: "This account is not provisioned by a teacher. Contact your teacher." };
+async function verifyActiveProfileAndRole(session) {
+  const user = session?.user;
+  if (!user) return {ok: false, reason: "Session expired."};
+  const roleFromToken = user.app_metadata?.role || null;
+  const profile = await fetchOwnProfile(user.id);
+  if (!profile) {
+    return {ok: false, reason: "Account profile is missing. Contact your teacher."};
   }
-  const snap = await getDoc(doc(db, "users", user.uid));
-  console.info("[TutionX Auth] Role/profile check", {
-    uid: user.uid,
-    claimRole: role || null,
-    profileFound: snap.exists(),
-    profileRole: snap.exists() ? snap.data().role : null,
-    active: snap.exists() ? snap.data().active === true : false
+  const effectiveRole = profile.role || roleFromToken;
+  if (effectiveRole !== "teacher" && effectiveRole !== "student") {
+    return {ok: false, reason: "This account is not provisioned by a teacher. Contact your teacher."};
+  }
+  if (roleFromToken && profile.role !== roleFromToken) {
+    return {ok: false, reason: "Account role mismatch. Contact your teacher."};
+  }
+  if (profile.active !== true) {
+    return {ok: false, reason: "Your account is inactive. Contact your teacher."};
+  }
+  return {ok: true, role: effectiveRole};
+}
+
+function enterRecoveryUi() {
+  if (recoveryMode) return;
+  recoveryMode = true;
+  const form = el("login-form");
+  if (!form) return;
+  form.innerHTML = `
+    <div class="mb-3">
+      <label class="form-label" for="new-pw">New password</label>
+      <input id="new-pw" type="password" class="form-control" minlength="6" autocomplete="new-password" required>
+      <div class="form-text">Minimum 6 characters.</div>
+    </div>
+    <div id="msg" class="text-danger small mb-2" role="alert" aria-live="polite"></div>
+    <button type="submit" class="btn btn-mark w-100" id="save-new-pw">Update password &amp; continue</button>
+  `;
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const newPw = el("new-pw")?.value || "";
+    if (newPw.length < 6) {
+      setFeedback("Password must be at least 6 characters.");
+      return;
+    }
+    const btn = el("save-new-pw");
+    btn.disabled = true;
+    btn.textContent = "Updating...";
+    try {
+      await updatePassword(newPw);
+      recoveryMode = false;
+      setFeedback("Password updated. Opening your dashboard...", true);
+      const session = await getCurrentSession();
+      if (session) {
+        location.href = "dashboard.html";
+      } else {
+        location.reload();
+      }
+    } catch (err) {
+      setFeedback(err?.message || "Could not update password.");
+      btn.disabled = false;
+      btn.textContent = "Update password & continue";
+    }
   });
-  if (!snap.exists()) {
-    return { ok: false, reason: "Account profile is missing. Contact your teacher." };
-  }
-  const profile = snap.data();
-  if (profile.role !== role || profile.active !== true) {
-    return { ok: false, reason: "Your account is inactive. Contact your teacher." };
-  }
-  return { ok: true, role };
 }
 
-onAuthStateChanged(auth, async (user) => {
-  if (!user || authCheckInFlight) return;
+async function handleAuthenticatedSession(session) {
+  if (!session?.user || authCheckInFlight || recoveryMode) return;
   authCheckInFlight = true;
   try {
-    const check = await verifyActiveProfileAndRole(user);
+    const check = await verifyActiveProfileAndRole(session);
     if (check.ok) {
-      console.info("[TutionX Auth] Navigating to dashboard.html", { role: check.role });
       location.href = "dashboard.html";
       return;
     }
-    await signOut(auth).catch(() => {});
+    await signOutAccount();
     setFeedback(check.reason);
   } catch (err) {
-    const code = err?.code || "";
-    await signOut(auth).catch(() => {});
-    if (isLocalEmulator && (code === "unavailable" || !navigator.onLine)) {
-      setFeedback("Cannot verify your profile because local Firestore Emulator (127.0.0.1:8080) is unreachable. Ensure \"npm run dev\" is running.");
-    } else if (code === "unavailable" || !navigator.onLine) {
-      setFeedback("Network error while verifying your profile. Check your connection and try again.");
-    } else {
-      setFeedback("Could not verify account access. Sign in again or contact your teacher.");
-    }
+    await signOutAccount();
+    setFeedback(mapSupabaseAuthError(err));
   } finally {
     authCheckInFlight = false;
   }
-});
+}
+
+(async () => {
+  try {
+    if (location.hash.includes("type=recovery")) {
+      enterRecoveryUi();
+    }
+    const initial = await getCurrentSession();
+    if (initial && !recoveryMode) {
+      await handleAuthenticatedSession(initial);
+    }
+    await subscribeAuthChanges((event, session) => {
+      if (event === "PASSWORD_RECOVERY") {
+        enterRecoveryUi();
+        return;
+      }
+      if (event === "SIGNED_IN" && session && !recoveryMode) {
+        handleAuthenticatedSession(session);
+      }
+    });
+  } catch (err) {
+    setFeedback(mapSupabaseAuthError(err));
+  }
+})();
 
 el("login-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (signInInFlight) return;
+  if (signInInFlight || recoveryMode) return;
   setFeedback("");
-  const identifier = el("em").value;
-  const password = el("pw").value;
+  const identifier = el("em")?.value || "";
+  const password = el("pw")?.value || "";
   const resolvedEmail = resolveLoginEmail(identifier);
 
   if (!resolvedEmail || !password) {
     setFeedback("Enter both email/username and password.");
     return;
   }
-  if (!isLocalEmulator && !resolvedEmail.includes("@")) {
+  if (!isLocalHost && !resolvedEmail.includes("@")) {
     setFeedback("Enter your full email address to sign in (e.g. name@example.com).");
     return;
   }
@@ -149,13 +182,14 @@ el("login-form")?.addEventListener("submit", async (e) => {
   const btn = el("go");
   btn.disabled = true;
   btn.textContent = "Signing in...";
-  console.info("[TutionX Auth] Sign-in start", { isLocalEmulator, hasAtSymbol: resolvedEmail.includes("@") });
 
   try {
-    const cred = await signInWithEmailAndPassword(auth, resolvedEmail, password);
-    console.info("[TutionX Auth] Firebase Auth succeeded", { uid: cred.user?.uid });
+    const data = await signInWithEmail(resolvedEmail, password);
+    if (data?.session) {
+      await handleAuthenticatedSession(data.session);
+    }
   } catch (err) {
-    setFeedback(await mapSignInError(err));
+    setFeedback(mapSupabaseAuthError(err));
     btn.disabled = false;
     btn.textContent = "Sign in";
   } finally {
@@ -164,13 +198,13 @@ el("login-form")?.addEventListener("submit", async (e) => {
 });
 
 el("reset")?.addEventListener("click", async () => {
-  const resolvedEmail = resolveLoginEmail(el("em").value);
+  const resolvedEmail = resolveLoginEmail(el("em")?.value || "");
   if (!resolvedEmail || !resolvedEmail.includes("@")) {
     setFeedback("Enter your email first, then select Forgot password.");
     return;
   }
   try {
-    await sendPasswordResetEmail(auth, resolvedEmail);
+    await sendPasswordReset(resolvedEmail);
   } catch {
     // Intentionally suppress user-enumeration errors
   }

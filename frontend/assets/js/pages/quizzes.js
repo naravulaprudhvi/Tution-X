@@ -1,12 +1,5 @@
-import {
-  doc,
-  getDoc,
-  limit,
-  orderBy,
-  updateDoc,
-  where
-} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { callFn, db, esc } from "../fb.js";
+import {callFn, esc, getSupabase} from "../fb.js";
+import {normalizeRow} from "../services/databaseService.js";
 import {
   confirmAction,
   el,
@@ -28,7 +21,7 @@ import {
 const uiState = {
   typeFilter: "all",
   preStartQuiz: null,
-  activeAttempt: null, // { quiz, questions, startedAtMs, durationMinutes, currentIdx, draftAnswers }
+  activeAttempt: null,
   analyticsQuiz: null,
   lastResult: null
 };
@@ -86,11 +79,10 @@ function buildQuestionBlockHtml(idx, q = null) {
 }
 
 export const quizzesPage = {
-  async render({ role, user, profile }) {
+  async render({role, user, profile}) {
     clearQuizTimer();
     const isTeacher = role === "teacher";
 
-    // Student pre-start overview screen (explains quiz clearly before starting)
     if (!isTeacher && uiState.preStartQuiz) {
       const q = uiState.preStartQuiz;
       return `
@@ -112,9 +104,8 @@ export const quizzesPage = {
       `;
     }
 
-    // Student question-by-question attempt taking UI
     if (!isTeacher && uiState.activeAttempt) {
-      const { quiz, questions, currentIdx = 0, draftAnswers = [] } = uiState.activeAttempt;
+      const {quiz, questions, currentIdx = 0, draftAnswers = []} = uiState.activeAttempt;
       const idx = Math.max(0, Math.min(questions.length - 1, currentIdx));
       const q = questions[idx];
       const savedAns = draftAnswers[idx];
@@ -178,17 +169,16 @@ export const quizzesPage = {
       `;
     }
 
-    // Teacher analytics view
     if (isTeacher && uiState.analyticsQuiz) {
       const qz = uiState.analyticsQuiz;
-      const [attempts, keySnap, questions] = await Promise.all([
-        fetchRows("quiz_attempts", where("quizId", "==", qz.id), orderBy("submittedAt", "desc")),
-        getDoc(doc(db, "quiz_keys", qz.id)),
-        fetchRows("quizzes", qz.id, "questions", orderBy("index"))
+      const [attempts, keyRes, questions] = await Promise.all([
+        fetchRows("quiz_attempts", (q) => q.eq("quiz_id", qz.id).order("submitted_at", {ascending: false})),
+        callFn("getQuizKey", {quizId: qz.id}).catch(() => ({answers: []})),
+        fetchRows("quiz_questions", (q) => q.eq("quiz_id", qz.id).order("question_index", {ascending: true}))
       ]);
 
-      const submitted = attempts.filter((a) => a.status === "submitted" || a.score !== undefined);
-      const keyAnswers = keySnap.exists() ? keySnap.data().answers : [];
+      const submitted = attempts.filter((a) => a.status === "submitted" || a.score !== null);
+      const keyAnswers = keyRes.answers || [];
 
       const qStatsRows = questions
         .map((q, idx) => {
@@ -215,7 +205,7 @@ export const quizzesPage = {
             `<tr>` +
             `<td><strong>${esc(a.studentName || a.studentUid)}</strong></td>` +
             `<td>${a.score !== null && a.score !== undefined ? `${esc(a.score)} / ${esc(a.total)}` : "Hidden (exam unpublished)"}</td>` +
-            `<td>${esc(fmtDateTime(a.submittedAt || a.at))}</td>` +
+            `<td>${esc(fmtDateTime(a.submittedAt))}</td>` +
             `</tr>`
         )
         .join("");
@@ -242,19 +232,18 @@ export const quizzesPage = {
       `;
     }
 
-    // List view
     const stuClassId = Number(profile.classId);
     if (!isTeacher && (!Number.isInteger(stuClassId) || stuClassId < 1 || stuClassId > 10)) {
       return `${pageGuide("Practice Quizzes", "Answer questions one by one and check your score right away.")}${emptyState("Your class is not assigned yet. Ask your teacher to assign your class.")}`;
     }
 
     const quizzes = isTeacher
-      ? await fetchRows("quizzes", orderBy("createdAt", "desc"), limit(50))
-      : await fetchRows("quizzes", where("classId", "==", stuClassId), where("published", "==", true), limit(50));
+      ? await fetchRows("quizzes", (q) => q.order("created_at", {ascending: false}).limit(50))
+      : await fetchRows("quizzes", (q) => q.eq("class_id", stuClassId).eq("published", true).limit(50));
 
     let attemptMap = new Map();
     if (!isTeacher) {
-      const myAttempts = await fetchRows("quiz_attempts", where("studentUid", "==", user.uid));
+      const myAttempts = await fetchRows("quiz_attempts", (q) => q.eq("student_uid", user.id));
       attemptMap = new Map(myAttempts.map((a) => [a.quizId, a]));
     }
 
@@ -290,7 +279,7 @@ export const quizzesPage = {
         }
 
         const att = attemptMap.get(q.id);
-        const submitted = att && (att.status === "submitted" || att.submittedAt !== undefined);
+        const submitted = att && (att.status === "submitted" || Boolean(att.submittedAt));
         const statusBadge = submitted
           ? att.resultsPublished === false
             ? `<span class="pill warn">Submitted (results pending)</span>`
@@ -381,7 +370,7 @@ export const quizzesPage = {
     return `${guideHtml}${resultBanner}${toolbar}${renderTable(headers, rowsHtml, "No quizzes or examinations available yet.")}`;
   },
 
-  wire({ role }, navigate) {
+  wire({role}, navigate) {
     el("dismiss-res")?.addEventListener("click", async () => {
       uiState.lastResult = null;
       await navigate();
@@ -392,7 +381,6 @@ export const quizzesPage = {
       await navigate();
     });
 
-    // Student pre-start overview screen wiring
     if (role !== "teacher" && uiState.preStartQuiz) {
       el("back-from-prestart")?.addEventListener("click", async () => {
         uiState.preStartQuiz = null;
@@ -405,18 +393,19 @@ export const quizzesPage = {
         btn.disabled = true;
         btn.textContent = "Starting...";
         try {
-          const [quizSnap, questions, startRes] = await Promise.all([
-            getDoc(doc(db, "quizzes", quizId)),
-            fetchRows("quizzes", quizId, "questions", orderBy("index")),
-            callFn("startQuizAttempt", { quizId })
+          const supabase = await getSupabase();
+          const [{data: quizRaw}, questions, startRes] = await Promise.all([
+            supabase.from("quizzes").select("*").eq("id", quizId).maybeSingle(),
+            fetchRows("quiz_questions", (q) => q.eq("quiz_id", quizId).order("question_index", {ascending: true})),
+            callFn("startQuizAttempt", {quizId})
           ]);
-          if (!quizSnap.exists() || !questions.length) {
+          if (!quizRaw || !questions.length) {
             throw new Error("Quiz questions are not ready yet.");
           }
           uiState.preStartQuiz = null;
           uiState.lastResult = null;
           uiState.activeAttempt = {
-            quiz: { id: quizSnap.id, ...quizSnap.data() },
+            quiz: normalizeRow(quizRaw),
             questions,
             startedAtMs: startRes.startedAtMs,
             durationMinutes: startRes.durationMinutes,
@@ -433,9 +422,8 @@ export const quizzesPage = {
       return;
     }
 
-    // Active question-by-question quiz taking wiring
     if (role !== "teacher" && uiState.activeAttempt) {
-      const { quiz, questions, startedAtMs, durationMinutes, draftAnswers } = uiState.activeAttempt;
+      const {quiz, questions, startedAtMs, durationMinutes, draftAnswers} = uiState.activeAttempt;
       const endMs = startedAtMs + durationMinutes * 60 * 1000;
 
       const captureCurrentAnswer = () => {
@@ -467,7 +455,7 @@ export const quizzesPage = {
         }
 
         try {
-          const res = await callFn("submitQuiz", { quizId: quiz.id, answers: draftAnswers });
+          const res = await callFn("submitQuiz", {quizId: quiz.id, answers: draftAnswers});
           uiState.lastResult = {
             title: quiz.title,
             questions,
@@ -534,7 +522,6 @@ export const quizzesPage = {
       return () => clearQuizTimer();
     }
 
-    // Teacher analytics back & publish
     if (role === "teacher" && uiState.analyticsQuiz) {
       el("back-quizzes")?.addEventListener("click", async () => {
         uiState.analyticsQuiz = null;
@@ -561,7 +548,7 @@ export const quizzesPage = {
     }
 
     if (role === "teacher") {
-      const classOptions = Array.from({ length: 10 }, (_, i) => ({
+      const classOptions = Array.from({length: 10}, (_, i) => ({
         value: i + 1,
         label: `Class ${i + 1}`
       }));
@@ -578,7 +565,7 @@ export const quizzesPage = {
           successMessage: existing ? "Assessment updated." : "Assessment saved.",
           html:
             `<div class="row g-2">` +
-            `<div class="col-md-4">${selectField("type", "Type", [{ value: "quiz", label: "Quiz" }, { value: "exam", label: "Examination" }], existing?.type || "quiz")}</div>` +
+            `<div class="col-md-4">${selectField("type", "Type", [{value: "quiz", label: "Quiz"}, {value: "exam", label: "Examination"}], existing?.type || "quiz")}</div>` +
             `<div class="col-md-4">${selectField("classId", "Class", classOptions, existing?.classId || 5)}</div>` +
             `<div class="col-md-4">${field("durationMinutes", "Duration (min)", "number", 'min="1" max="240"', existing?.durationMinutes || "15")}</div>` +
             `</div>` +
@@ -623,7 +610,7 @@ export const quizzesPage = {
             });
 
             await callFn("saveQuizWithKey", {
-              ...(existing?.id ? { quizId: existing.id } : {}),
+              ...(existing?.id ? {quizId: existing.id} : {}),
               type: data.type,
               classId: Number(data.classId),
               durationMinutes: Number(data.durationMinutes),
@@ -670,16 +657,17 @@ export const quizzesPage = {
       document.querySelectorAll(".btn-edit-quiz").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const id = btn.dataset.id;
-          const [qSnap, qs, keySnap] = await Promise.all([
-            getDoc(doc(db, "quizzes", id)),
-            fetchRows("quizzes", id, "questions", orderBy("index")),
-            getDoc(doc(db, "quiz_keys", id))
+          const supabase = await getSupabase();
+          const [{data: qRaw}, qs, keyRes] = await Promise.all([
+            supabase.from("quizzes").select("*").eq("id", id).maybeSingle(),
+            fetchRows("quiz_questions", (q) => q.eq("quiz_id", id).order("question_index", {ascending: true})),
+            callFn("getQuizKey", {quizId: id}).catch(() => ({answers: []}))
           ]);
-          if (!qSnap.exists()) {
+          if (!qRaw) {
             toast("Quiz not found.", "bad");
             return;
           }
-          const keyAnswers = keySnap.exists() ? keySnap.data().answers || [] : [];
+          const keyAnswers = keyRes.answers || [];
           const mergedQs = qs.map((q, idx) => {
             const ans = keyAnswers[idx];
             const correct = Array.isArray(ans)
@@ -689,17 +677,18 @@ export const quizzesPage = {
                 : Number.isFinite(Number(ans))
                   ? [Number(ans)]
                   : [0];
-            return { ...q, correct };
+            return {...q, correct};
           });
-          openQuizModal({ id: qSnap.id, ...qSnap.data() }, mergedQs);
+          openQuizModal(normalizeRow(qRaw), mergedQs);
         });
       });
 
       document.querySelectorAll(".btn-quiz-stats").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          const snap = await getDoc(doc(db, "quizzes", btn.dataset.id));
-          if (snap.exists()) {
-            uiState.analyticsQuiz = { id: snap.id, ...snap.data() };
+          const supabase = await getSupabase();
+          const {data} = await supabase.from("quizzes").select("*").eq("id", btn.dataset.id).maybeSingle();
+          if (data) {
+            uiState.analyticsQuiz = normalizeRow(data);
             await navigate();
           }
         });
@@ -708,7 +697,12 @@ export const quizzesPage = {
       document.querySelectorAll(".btn-toggle-pub").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const next = btn.dataset.pub !== "1";
-          await updateDoc(doc(db, "quizzes", btn.dataset.id), { published: next });
+          const supabase = await getSupabase();
+          const {error} = await supabase.from("quizzes").update({published: next}).eq("id", btn.dataset.id);
+          if (error) {
+            toast(error.message || "Could not update quiz status.", "bad");
+            return;
+          }
           toast(next ? "Assessment published." : "Assessment unpublished.", "ok");
           await navigate();
         });
@@ -725,7 +719,7 @@ export const quizzesPage = {
           if (!ok) return;
           btn.disabled = true;
           try {
-            await callFn("deleteQuiz", { quizId: btn.dataset.id });
+            await callFn("deleteQuiz", {quizId: btn.dataset.id});
             toast("Assessment deleted.", "ok");
             await navigate();
           } catch (err) {
@@ -738,7 +732,6 @@ export const quizzesPage = {
       return;
     }
 
-    // Student start quiz -> opens explanation screen for fresh start, or resumes active attempt immediately
     document.querySelectorAll(".btn-start-quiz").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const isResume = btn.textContent.trim().toLowerCase() === "resume";
@@ -746,19 +739,20 @@ export const quizzesPage = {
         btn.disabled = true;
         btn.textContent = "Loading...";
         try {
-          const quizSnap = await getDoc(doc(db, "quizzes", quizId));
-          if (!quizSnap.exists()) {
+          const supabase = await getSupabase();
+          const {data: quizRaw} = await supabase.from("quizzes").select("*").eq("id", quizId).maybeSingle();
+          if (!quizRaw) {
             throw new Error("Quiz could not be found.");
           }
-          const quizData = { id: quizSnap.id, ...quizSnap.data() };
+          const quizData = normalizeRow(quizRaw);
           if (!isResume) {
             uiState.preStartQuiz = quizData;
             await navigate();
             return;
           }
           const [questions, startRes] = await Promise.all([
-            fetchRows("quizzes", quizId, "questions", orderBy("index")),
-            callFn("startQuizAttempt", { quizId })
+            fetchRows("quiz_questions", (q) => q.eq("quiz_id", quizId).order("question_index", {ascending: true})),
+            callFn("startQuizAttempt", {quizId})
           ]);
           if (!questions.length) {
             throw new Error("Quiz questions are not ready yet.");
