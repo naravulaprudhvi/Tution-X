@@ -68,6 +68,28 @@ const mem = createMemorySupabase(
         paid_paise: 0,
         due_date: "2026-12-20",
         status: "pending"
+      },
+      {
+        id: "fee_s1_qr",
+        student_uid: STU1_UID,
+        student_name: "Stu 1",
+        class_id: 5,
+        title: "Science Lab QR Fee",
+        amount_paise: 180000,
+        paid_paise: 0,
+        due_date: "2026-12-28",
+        status: "pending"
+      },
+      {
+        id: "fee_s1_qr_wh",
+        student_uid: STU1_UID,
+        student_name: "Stu 1",
+        class_id: 5,
+        title: "Library QR Fee",
+        amount_paise: 90000,
+        paid_paise: 0,
+        due_date: "2026-12-29",
+        status: "pending"
       }
     ]
   },
@@ -341,4 +363,154 @@ test("verifyPayment verifies HMAC signature, fetches Razorpay payment status, pr
   assert.equal(refundedFee.status, "refunded");
   assert.equal(origPaymentRow.refund_status, "full");
   assert.equal(origPaymentRow.amount_paise, 250000);
+});
+
+test("createPaymentQr, checkPaymentQrStatus, and qr_code.credited webhook handle expiry, ownership, authorized-only, and captured settlement", async () => {
+  const unauthQr = await postRpc("createPaymentQr", {feeId: "fee_s1_qr"});
+  assert.equal(unauthQr.status, 401);
+
+  const otherQr = await postRpc("createPaymentQr", {feeId: "fee_s2_pending"}, "tok-s1");
+  assert.equal(otherQr.status, 403);
+
+  const origFetch = global.fetch;
+  let createdQrPayload = null;
+  let mockQrState = "active";
+  let mockQrCloseBy = Math.floor(Date.now() / 1000) + 900;
+  let mockQrNotes = {feeId: "fee_s1_qr", studentUid: STU1_UID};
+  let mockQrPayments = [];
+
+  global.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u === "https://api.razorpay.com/v1/payments/qr_codes") {
+      createdQrPayload = JSON.parse(opts.body);
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            id: "qr_test_101",
+            status: "active",
+            type: "upi_qr",
+            image_url: "https://rzp.io/i/mock_qr_png",
+            payment_amount: createdQrPayload.payment_amount,
+            close_by: createdQrPayload.close_by
+          };
+        }
+      };
+    }
+    if (u === "https://rzp.io/i/mock_qr_png") {
+      return {
+        ok: true,
+        status: 200,
+        headers: {get: (k) => (k.toLowerCase() === "content-type" ? "image/png" : null)},
+        async arrayBuffer() {
+          return Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]).buffer;
+        }
+      };
+    }
+    if (u === "https://api.razorpay.com/v1/payments/qr_codes/qr_test_101") {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {id: "qr_test_101", status: mockQrState, close_by: mockQrCloseBy, notes: mockQrNotes};
+        }
+      };
+    }
+    if (u === "https://api.razorpay.com/v1/payments/qr_codes/qr_test_101/payments") {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {items: mockQrPayments};
+        }
+      };
+    }
+    return origFetch(url, opts);
+  };
+
+  try {
+    // Ignores spoofed client amountPaise and enforces 180000 paise from fee_records
+    const res = await postRpc("createPaymentQr", {feeId: "fee_s1_qr", amountPaise: 100}, "tok-s1");
+    assert.equal(res.status, 200);
+    assert.equal(res.json.data.qrId, "qr_test_101");
+    assert.equal(res.json.data.amountPaise, 180000);
+    assert.equal(res.json.data.isTestMode, true);
+    assert.match(res.json.data.imageUrl, /^data:image\/png;base64,/);
+    assert.equal(createdQrPayload.type, "upi_qr");
+    assert.equal(createdQrPayload.usage, "single_use");
+    assert.equal(createdQrPayload.fixed_amount, true);
+    assert.equal(createdQrPayload.payment_amount, 180000);
+
+    // Mismatched QR notes cannot unlock another student's/fee's payment
+    mockQrNotes = {feeId: "fee_s2_pending", studentUid: STU2_UID};
+    const mismatch = await postRpc("checkPaymentQrStatus", {feeId: "fee_s1_qr", qrId: "qr_test_101"}, "tok-s1");
+    assert.equal(mismatch.status, 403);
+    mockQrNotes = {feeId: "fee_s1_qr", studentUid: STU1_UID};
+
+    // Authorized-only payment must NOT mark fee paid
+    mockQrPayments = [{id: "pay_qr_auth", order_id: "order_qr_1", amount: 180000, currency: "INR", status: "authorized"}];
+    const authRes = await postRpc("checkPaymentQrStatus", {feeId: "fee_s1_qr", qrId: "qr_test_101"}, "tok-s1");
+    assert.equal(authRes.status, 200);
+    assert.equal(authRes.json.data.status, "active");
+    assert.equal(authRes.json.data.hasAuthorizedOnly, true);
+    assert.equal(mem.tables.get("fee_records").find((f) => f.id === "fee_s1_qr").status, "pending");
+
+    // Expired QR reports expired cleanly
+    mockQrPayments = [];
+    mockQrState = "closed";
+    const expRes = await postRpc("checkPaymentQrStatus", {feeId: "fee_s1_qr", qrId: "qr_test_101"}, "tok-s1");
+    assert.equal(expRes.status, 200);
+    assert.equal(expRes.json.data.status, "expired");
+
+    // Captured payment settles fee and creates 1 payment row idempotently
+    mockQrState = "closed";
+    mockQrPayments = [{id: "pay_qr_cap_1", order_id: "order_qr_cap_1", amount: 180000, currency: "INR", status: "captured"}];
+    const paidRes = await postRpc("checkPaymentQrStatus", {feeId: "fee_s1_qr", qrId: "qr_test_101"}, "tok-s1");
+    assert.equal(paidRes.status, 200);
+    assert.equal(paidRes.json.data.status, "paid");
+    assert.equal(paidRes.json.data.paymentId, "pay_qr_cap_1");
+    assert.equal(mem.tables.get("fee_records").find((f) => f.id === "fee_s1_qr").status, "paid");
+
+    // Repeat poll returns paid without duplicating payment row
+    const dupPoll = await postRpc("checkPaymentQrStatus", {feeId: "fee_s1_qr", qrId: "qr_test_101"}, "tok-s1");
+    assert.equal(dupPoll.status, 200);
+    assert.equal(dupPoll.json.data.alreadyPaid, true);
+    assert.equal(mem.tables.get("fee_payments").filter((p) => p.id === "pay_qr_cap_1").length, 1);
+  } finally {
+    global.fetch = origFetch;
+  }
+
+  // Webhook: qr_code.credited (authorized rejected, captured settles fee idempotently)
+  const uncapturedQrEvt = JSON.stringify({
+    event: "qr_code.credited",
+    payload: {
+      qr_code: {entity: {id: "qr_wh_1", notes: {feeId: "fee_s1_qr_wh"}}},
+      payment: {entity: {id: "pay_qr_wh_auth", order_id: "order_qr_wh_1", amount: 90000, currency: "INR", status: "authorized"}}
+    }
+  });
+  const uncapSig = crypto.createHmac("sha256", process.env.RAZORPAY_WEBHOOK_SECRET).update(uncapturedQrEvt).digest("hex");
+  const uncapResp = await fetch(`${baseUrl}/api/webhooks/razorpay`, {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-Razorpay-Signature": uncapSig, "X-Razorpay-Event-Id": "evt_qr_auth"},
+    body: uncapturedQrEvt
+  });
+  assert.equal(uncapResp.status, 400);
+  assert.equal(mem.tables.get("fee_records").find((f) => f.id === "fee_s1_qr_wh").status, "pending");
+
+  const capQrEvt = JSON.stringify({
+    event: "qr_code.credited",
+    payload: {
+      qr_code: {entity: {id: "qr_wh_1", notes: {feeId: "fee_s1_qr_wh"}}},
+      payment: {entity: {id: "pay_qr_wh_cap", order_id: "order_qr_wh_1", amount: 90000, currency: "INR", status: "captured"}}
+    }
+  });
+  const capSig = crypto.createHmac("sha256", process.env.RAZORPAY_WEBHOOK_SECRET).update(capQrEvt).digest("hex");
+  const capResp = await fetch(`${baseUrl}/api/webhooks/razorpay`, {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-Razorpay-Signature": capSig, "X-Razorpay-Event-Id": "evt_qr_cap"},
+    body: capQrEvt
+  });
+  assert.equal(capResp.status, 200);
+  assert.equal(mem.tables.get("fee_records").find((f) => f.id === "fee_s1_qr_wh").status, "paid");
 });

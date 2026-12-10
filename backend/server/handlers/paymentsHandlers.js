@@ -333,6 +333,188 @@ async function createPaymentOrder(req, body) {
   };
 }
 
+async function fetchQrImageAsDataUrl(imageUrl, authHeader) {
+  if (!imageUrl || typeof imageUrl !== "string") return "";
+  try {
+    const res = await fetch(imageUrl, {headers: {Authorization: authHeader}});
+    const ct = String(res.headers.get("content-type") || "").toLowerCase();
+    if (res.ok && ct.startsWith("image/")) {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > 0 && buf.length <= 2 * 1024 * 1024) {
+        return `data:${ct.split(";")[0]};base64,${buf.toString("base64")}`;
+      }
+    }
+  } catch {
+    // Fall back to direct URL if inline image fetch fails
+  }
+  return imageUrl;
+}
+
+async function createPaymentQr(req, body) {
+  const {uid, profile} = await requireActiveStudent(req);
+  const feeId = body && typeof body.feeId === "string" ? body.feeId.trim() : "";
+  if (!feeId) throw new AppError(400, "invalid-argument", "Valid feeId is required.");
+
+  if (!config.RAZORPAY_KEY_ID || !config.RAZORPAY_KEY_SECRET) {
+    throw new AppError(412, "failed-precondition", "Razorpay API keys are not configured on the server.");
+  }
+
+  const supabase = getSupabaseAdmin();
+  const {data: fee} = await supabase.from("fee_records").select("*").eq("id", feeId).maybeSingle();
+  if (!fee) throw new AppError(404, "not-found", "Fee record not found.");
+  if (fee.student_uid !== uid) throw new AppError(403, "permission-denied", "You can only generate QR codes for your own fee records.");
+  if (fee.status === "paid") throw new AppError(409, "already-exists", "This fee is already paid.");
+  if (fee.status === "refunded") throw new AppError(409, "failed-precondition", "This fee has already been refunded.");
+
+  const amountPaise = Number(fee.amount_paise);
+  if (!Number.isInteger(amountPaise) || amountPaise < 100) {
+    throw new AppError(400, "invalid-argument", "Fee amount must be at least Rs 1 (100 paise).");
+  }
+
+  const closeBy = Math.floor(Date.now() / 1000) + 15 * 60;
+  const authHeader = "Basic " + Buffer.from(`${config.RAZORPAY_KEY_ID}:${config.RAZORPAY_KEY_SECRET}`).toString("base64");
+  const resp = await fetch("https://api.razorpay.com/v1/payments/qr_codes", {
+    method: "POST",
+    headers: {Authorization: authHeader, "Content-Type": "application/json"},
+    body: JSON.stringify({
+      type: "upi_qr",
+      name: `Tution X - ${String(fee.student_name || profile.name || "Student").slice(0, 40)}`,
+      usage: "single_use",
+      fixed_amount: true,
+      payment_amount: amountPaise,
+      description: String(fee.title || "Tuition Fee").slice(0, 120),
+      close_by: closeBy,
+      notes: {
+        feeId,
+        studentUid: uid
+      }
+    })
+  });
+
+  if (!resp.ok) {
+    const errBody = await resp.json().catch(() => ({}));
+    console.error("Razorpay QR creation failed:", resp.status, errBody?.error?.code || "");
+    throw new AppError(502, "upstream-error", errBody?.error?.description || "Could not create Razorpay UPI QR code.");
+  }
+
+  const qr = await resp.json();
+  if (!qr || !qr.id || !qr.image_url) {
+    throw new AppError(502, "upstream-error", "Razorpay returned an incomplete QR payload.");
+  }
+
+  const imageUrl = await fetchQrImageAsDataUrl(qr.image_url, authHeader);
+  await writeAuditLog("createPaymentQr", uid, feeId, {
+    qrId: qr.id,
+    amountPaise,
+    closeBy: Number(qr.close_by || closeBy)
+  });
+
+  return {
+    ok: true,
+    qrId: qr.id,
+    imageUrl,
+    fallbackUrl: qr.image_url,
+    amountPaise,
+    currency: "INR",
+    feeTitle: fee.title || "Tuition Fee",
+    studentName: fee.student_name || profile.name || "Student",
+    dueDate: fee.due_date || "",
+    closeBy: Number(qr.close_by || closeBy),
+    isTestMode: config.RAZORPAY_KEY_ID.startsWith("rzp_test_")
+  };
+}
+
+async function checkPaymentQrStatus(req, body) {
+  const {uid} = await requireActiveStudent(req);
+  const feeId = body && typeof body.feeId === "string" ? body.feeId.trim() : "";
+  const qrId = body && typeof body.qrId === "string" ? body.qrId.trim() : "";
+  if (!feeId || !qrId) throw new AppError(400, "invalid-argument", "Valid feeId and qrId are required.");
+
+  if (!config.RAZORPAY_KEY_ID || !config.RAZORPAY_KEY_SECRET) {
+    throw new AppError(412, "failed-precondition", "Razorpay API keys are not configured on the server.");
+  }
+
+  const supabase = getSupabaseAdmin();
+  const {data: fee} = await supabase.from("fee_records").select("*").eq("id", feeId).maybeSingle();
+  if (!fee) throw new AppError(404, "not-found", "Fee record not found.");
+  if (fee.student_uid !== uid) throw new AppError(403, "permission-denied", "You can only check your own fee records.");
+
+  if (fee.status === "paid") {
+    return {
+      ok: true,
+      status: "paid",
+      alreadyPaid: true,
+      paymentId: fee.payment_id || null,
+      receiptNumber: fee.receipt_number || null
+    };
+  }
+
+  const authHeader = "Basic " + Buffer.from(`${config.RAZORPAY_KEY_ID}:${config.RAZORPAY_KEY_SECRET}`).toString("base64");
+  const qrResp = await fetch(`https://api.razorpay.com/v1/payments/qr_codes/${encodeURIComponent(qrId)}`, {
+    method: "GET",
+    headers: {Authorization: authHeader}
+  });
+  if (!qrResp.ok) {
+    throw new AppError(502, "upstream-error", "Could not fetch QR code status from Razorpay.");
+  }
+  const qr = await qrResp.json();
+  if (qr.notes?.feeId !== feeId || qr.notes?.studentUid !== uid) {
+    throw new AppError(403, "permission-denied", "QR code does not belong to this fee record.");
+  }
+
+  const payListResp = await fetch(`https://api.razorpay.com/v1/payments/qr_codes/${encodeURIComponent(qrId)}/payments`, {
+    method: "GET",
+    headers: {Authorization: authHeader}
+  });
+  let hasAuthorizedOnly = false;
+  if (payListResp.ok) {
+    const payData = await payListResp.json();
+    const items = Array.isArray(payData?.items) ? payData.items : [];
+    const capturedPay = items.find(
+      (p) =>
+        String(p.status || "").toLowerCase() === "captured" &&
+        Number(p.amount) === Number(fee.amount_paise) &&
+        String(p.currency || "").toUpperCase() === "INR"
+    );
+    if (capturedPay) {
+      const marked = await markFeePaidFromRazorpay({
+        feeId: fee.id,
+        razorpayOrderId: capturedPay.order_id || qr.id,
+        razorpayPaymentId: capturedPay.id,
+        source: "checkPaymentQrStatus",
+        actorUid: uid,
+        expectedAmountPaise: Number(capturedPay.amount),
+        expectedCurrency: capturedPay.currency
+      });
+      return {
+        ok: true,
+        status: "paid",
+        alreadyPaid: marked.alreadyPaid,
+        paymentId: marked.paymentId,
+        receiptNumber: marked.receiptNumber
+      };
+    }
+    hasAuthorizedOnly = items.some((p) => String(p.status || "").toLowerCase() === "authorized");
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (qr.status === "closed" || (qr.close_by && nowSec > Number(qr.close_by))) {
+    return {
+      ok: true,
+      status: "expired",
+      closeReason: qr.close_reason || "expired",
+      hasAuthorizedOnly
+    };
+  }
+
+  return {
+    ok: true,
+    status: "active",
+    closeBy: Number(qr.close_by || 0),
+    hasAuthorizedOnly
+  };
+}
+
 async function verifyPayment(req, body) {
   const {uid} = await requireActiveStudent(req);
   if (!isPlainObject(body)) throw new AppError(400, "invalid-argument", "Invalid verification payload.");
@@ -443,7 +625,9 @@ async function razorpayWebhookHandler(req, res) {
     "payment.failed",
     "refund.created",
     "refund.processed",
-    "refund.failed"
+    "refund.failed",
+    "qr_code.credited",
+    "qr_code.closed"
   ]);
   if (!supported.has(eventName)) {
     res.writeHead(200, {"Content-Type": "application/json"});
@@ -474,10 +658,13 @@ async function razorpayWebhookHandler(req, res) {
     const paymentEntity = event.payload?.payment?.entity;
     const orderEntity = event.payload?.order?.entity;
     const refundEntity = event.payload?.refund?.entity;
+    const qrEntity = event.payload?.qr_code?.entity;
 
     let out = {ok: true};
 
-    if (eventName.startsWith("refund.")) {
+    if (eventName === "qr_code.closed") {
+      out = {ok: true, event: "qr_code.closed", qrId: qrEntity?.id || null, status: qrEntity?.status || "closed"};
+    } else if (eventName.startsWith("refund.")) {
       const refundId = refundEntity?.id;
       const payId = refundEntity?.payment_id || paymentEntity?.id;
       if (!refundId || !payId) {
@@ -559,8 +746,8 @@ async function razorpayWebhookHandler(req, res) {
       }
     } else {
       const payId = paymentEntity?.id;
-      const orderId = paymentEntity?.order_id || orderEntity?.id;
-      let feeId = paymentEntity?.notes?.feeId || orderEntity?.notes?.feeId;
+      const orderId = paymentEntity?.order_id || orderEntity?.id || qrEntity?.id;
+      let feeId = paymentEntity?.notes?.feeId || orderEntity?.notes?.feeId || qrEntity?.notes?.feeId;
       if (!feeId && orderId) {
         const {data: found} = await supabase.from("fee_records").select("id").eq("razorpay_order_id", orderId).limit(1).maybeSingle();
         if (found) feeId = found.id;
@@ -594,11 +781,16 @@ async function razorpayWebhookHandler(req, res) {
         }
         out = {ok: true, event: "payment.failed"};
       } else {
+        if (paymentEntity?.status && String(paymentEntity.status).toLowerCase() !== "captured") {
+          res.writeHead(400, {"Content-Type": "application/json"});
+          res.end(JSON.stringify({ok: false, error: `Only captured payments mark fees paid (got ${paymentEntity.status}).`}));
+          return;
+        }
         const result = await markFeePaidFromRazorpay({
           feeId,
           razorpayOrderId: orderId,
           razorpayPaymentId: payId,
-          source: "razorpayWebhook",
+          source: eventName === "qr_code.credited" ? "razorpayQrWebhook" : "razorpayWebhook",
           actorUid: "razorpayWebhook",
           expectedAmountPaise: typeof paymentEntity?.amount === "number" ? paymentEntity.amount : null,
           expectedCurrency: paymentEntity?.currency || null
@@ -715,6 +907,8 @@ module.exports = {
   createFeeRecords,
   recordOfflinePayment,
   createPaymentOrder,
+  createPaymentQr,
+  checkPaymentQrStatus,
   verifyPayment,
   razorpayWebhookHandler,
   runFeeReminders,

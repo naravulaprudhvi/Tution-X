@@ -136,6 +136,159 @@ export async function openRazorpayForFee(feeId, profile, onPaid, btn = null) {
   }
 }
 
+export async function openRazorpayQrForFee(feeId, profile, onPaid, btn = null) {
+  if (paymentInFlight) {
+    toast("A payment session is already open.", "info");
+    return;
+  }
+  paymentInFlight = true;
+  const origText = btn ? btn.textContent : "";
+  let tickTimer = null;
+  let pollTimer = null;
+  const cleanup = () => {
+    paymentInFlight = false;
+    if (tickTimer) {
+      clearInterval(tickTimer);
+      tickTimer = null;
+    }
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  };
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Creating QR...";
+  }
+
+  try {
+    const qrData = await callFn("createPaymentQr", {feeId});
+    const modalEl = el("m");
+    const hideModal = () => {
+      cleanup();
+      if (modalEl && window.bootstrap?.Modal) {
+        window.bootstrap.Modal.getOrCreateInstance(modalEl).hide();
+      }
+    };
+
+    const formatCountdown = (closeBySec) => {
+      const rem = Math.max(0, Number(closeBySec || 0) - Math.floor(Date.now() / 1000));
+      const mm = String(Math.floor(rem / 60)).padStart(2, "0");
+      const ss = String(rem % 60).padStart(2, "0");
+      return `${mm}:${ss}`;
+    };
+
+    const modeBadge = qrData.isTestMode
+      ? `<span class="pill warn">Razorpay Test Mode</span>`
+      : `<span class="pill ok">Live UPI QR (PhonePe / GPay / Paytm)</span>`;
+
+    const testModeNote = qrData.isTestMode
+      ? `<div class="p-2 border rounded small mb-3 text-start" style="background:var(--bg)">` +
+        `<strong>Note about PhonePe in Test Mode:</strong> Razorpay Test Mode QR codes are sandbox placeholders without a live NPCI merchant VPA, so real UPI apps like PhonePe display <em>"Unable to scan"</em> until you switch Razorpay to Live Mode. To test UPI right now, click <strong>Open Checkout</strong> below and pay with <code>success@razorpay</code>.` +
+        `</div>`
+      : `<div class="small text-muted mb-3">Scan with PhonePe, Google Pay, Paytm, or any BHIM UPI app for exact amount <strong>${esc(moneyInr(qrData))}</strong>.</div>`;
+
+    openModal({
+      title: `UPI QR Payment — ${qrData.feeTitle}`,
+      submitLabel: "Check payment status",
+      successMessage: "",
+      html: `
+        <div class="text-center">
+          <div class="mb-2 d-flex justify-content-center align-items-center gap-2 flex-wrap">
+            ${modeBadge}
+            <span class="small text-muted">Expires in <strong id="qr-countdown">${esc(formatCountdown(qrData.closeBy))}</strong></span>
+          </div>
+          <div class="d-inline-block p-3 bg-white border rounded mb-3">
+            <img id="qr-img" src="${esc(qrData.imageUrl)}" alt="Razorpay UPI QR code for ${esc(qrData.feeTitle)}" width="248" height="248" style="max-width:100%;height:auto;display:block">
+          </div>
+          <div class="mb-2">
+            <strong class="fs-5">${esc(moneyInr(qrData))}</strong>
+            <div class="small text-muted">${esc(qrData.studentName)} · Fee Ref: <code>${esc(feeId)}</code> · QR: <code>${esc(qrData.qrId)}</code></div>
+          </div>
+          ${testModeNote}
+          <div id="qr-live-status" class="small mb-3" role="status" aria-live="polite">Waiting for payment confirmation...</div>
+          <div class="d-flex flex-wrap justify-content-center gap-2">
+            <button type="button" class="btn btn-outline-dark btn-sm" id="qr-regen-btn">Regenerate QR</button>
+            <button type="button" class="btn btn-mark btn-sm" id="qr-fallback-btn">Open Checkout (Card / UPI ID)</button>
+          </div>
+        </div>
+      `,
+      onSubmit: async () => {
+        const res = await callFn("checkPaymentQrStatus", {feeId, qrId: qrData.qrId});
+        if (res.status === "paid") {
+          uiState.paymentNotice = {
+            kind: "ok",
+            text: `UPI QR payment verified! Receipt ${res.receiptNumber || ""} · Transaction ID ${res.paymentId || ""}.`
+          };
+          toast("Payment verified and receipt generated.", "ok");
+          cleanup();
+          if (onPaid) await onPaid();
+          return;
+        }
+        if (res.status === "expired") {
+          throw new Error("This QR code has expired. Click Regenerate QR to create a fresh one.");
+        }
+        if (res.hasAuthorizedOnly) {
+          throw new Error("Payment is authorized but not captured yet. Wait a moment and check again.");
+        }
+        throw new Error("Payment has not completed yet. Complete the payment in your UPI app or use Checkout below.");
+      }
+    });
+
+    const statusEl = el("qr-live-status");
+    const countEl = el("qr-countdown");
+
+    modalEl?.addEventListener("hidden.bs.modal", cleanup, {once: true});
+
+    tickTimer = setInterval(() => {
+      if (!countEl || !countEl.isConnected) return;
+      const rem = Math.max(0, Number(qrData.closeBy || 0) - Math.floor(Date.now() / 1000));
+      countEl.textContent = formatCountdown(qrData.closeBy);
+      if (rem <= 0 && statusEl) {
+        statusEl.textContent = "QR code expired. Click Regenerate QR for a new code.";
+        clearInterval(tickTimer);
+        tickTimer = null;
+      }
+    }, 1000);
+
+    pollTimer = setInterval(async () => {
+      try {
+        const res = await callFn("checkPaymentQrStatus", {feeId, qrId: qrData.qrId});
+        if (res.status === "paid") {
+          uiState.paymentNotice = {
+            kind: "ok",
+            text: `UPI QR payment verified! Receipt ${res.receiptNumber || ""} · Transaction ID ${res.paymentId || ""}.`
+          };
+          toast("Payment verified and receipt generated.", "ok");
+          hideModal();
+          if (onPaid) await onPaid();
+        }
+      } catch {
+        // Silent background poll retry
+      }
+    }, 5000);
+
+    el("qr-regen-btn")?.addEventListener("click", async () => {
+      hideModal();
+      await openRazorpayQrForFee(feeId, profile, onPaid, btn);
+    });
+
+    el("qr-fallback-btn")?.addEventListener("click", async () => {
+      hideModal();
+      await openRazorpayForFee(feeId, profile, onPaid, btn);
+    });
+  } catch (err) {
+    uiState.paymentNotice = {kind: "bad", text: err?.message || "Could not create UPI QR payment."};
+    toast(err?.message || "Could not create UPI QR payment.", "bad");
+    cleanup();
+  }
+}
+
 export const feesPage = {
   async render({ role, user }) {
     const isTeacher = role === "teacher";
@@ -199,7 +352,7 @@ export const feesPage = {
                 ? `<span class="small text-muted">Refunded</span>`
                 : isTeacher
                   ? `<button type="button" class="btn btn-outline-dark btn-sm btn-offline-pay" data-id="${esc(f.id)}" data-title="${esc(f.title)}" data-amt="${esc(moneyInr(f))}">Record offline</button>`
-                  : `<button type="button" class="btn btn-mark btn-sm btn-pay-online" data-id="${esc(f.id)}">Pay online</button>`;
+                  : `<button type="button" class="btn btn-mark btn-sm me-1 btn-pay-online" data-id="${esc(f.id)}">Pay online</button><button type="button" class="btn btn-outline-dark btn-sm btn-pay-qr" data-id="${esc(f.id)}">Scan UPI QR</button>`;
 
           return (
             `<tr>` +
@@ -493,6 +646,12 @@ export const feesPage = {
     document.querySelectorAll(".btn-pay-online").forEach((btn) => {
       btn.addEventListener("click", () => {
         openRazorpayForFee(btn.dataset.id, profile, navigate, btn);
+      });
+    });
+
+    document.querySelectorAll(".btn-pay-qr").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openRazorpayQrForFee(btn.dataset.id, profile, navigate, btn);
       });
     });
   }

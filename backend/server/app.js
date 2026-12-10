@@ -26,6 +26,8 @@ const RPC_MAP = {
   createFeeRecords: paymentsHandlers.createFeeRecords,
   recordOfflinePayment: paymentsHandlers.recordOfflinePayment,
   createPaymentOrder: paymentsHandlers.createPaymentOrder,
+  createPaymentQr: paymentsHandlers.createPaymentQr,
+  checkPaymentQrStatus: paymentsHandlers.checkPaymentQrStatus,
   verifyPayment: paymentsHandlers.verifyPayment,
   triggerFeeReminders: paymentsHandlers.triggerFeeReminders,
   createLiveClass: commsHandlers.createLiveClass,

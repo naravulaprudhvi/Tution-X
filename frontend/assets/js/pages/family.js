@@ -16,7 +16,7 @@ import {
   todayIso,
   toMs
 } from "../ui.js";
-import {clearPaymentNotice, getPaymentNoticeHtml, openRazorpayForFee} from "./fees.js";
+import {clearPaymentNotice, getPaymentNoticeHtml, openRazorpayForFee, openRazorpayQrForFee} from "./fees.js";
 
 const uiState = {
   tab: "summary"
@@ -257,7 +257,7 @@ export const familyPage = {
                     ? `<a class="btn btn-outline-dark btn-sm" target="_blank" rel="noopener" href="receipt.html?feeId=${encodeURIComponent(f.id)}">Receipt</a>`
                     : f.status === "refunded"
                       ? `<span class="small text-muted">Refunded</span>`
-                      : `<button type="button" class="btn btn-mark btn-sm btn-fam-pay" data-id="${esc(f.id)}">Pay online</button>`
+                      : `<div class="d-flex flex-wrap gap-1"><button type="button" class="btn btn-mark btn-sm btn-fam-pay" data-id="${esc(f.id)}">Pay online</button><button type="button" class="btn btn-outline-dark btn-sm btn-fam-qr" data-id="${esc(f.id)}">Scan UPI QR</button></div>`
                 }` +
                 `</div>`
               );
@@ -356,6 +356,12 @@ export const familyPage = {
     document.querySelectorAll(".btn-fam-pay").forEach((btn) => {
       btn.addEventListener("click", () => {
         openRazorpayForFee(btn.dataset.id, profile, navigate, btn);
+      });
+    });
+
+    document.querySelectorAll(".btn-fam-qr").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openRazorpayQrForFee(btn.dataset.id, profile, navigate, btn);
       });
     });
   }
