@@ -34,8 +34,13 @@ export const studentProfilePage = {
     const present = working.filter((a) => a.status === "present").length;
     const attPct = working.length ? `${Math.round((present / working.length) * 100)}%` : "No data";
 
-    const duePaise = fees.filter((f) => f.status !== "paid").reduce((sum, f) => sum + Number(f.amountPaise || 0), 0);
-    const paidPaise = fees.filter((f) => f.status === "paid").reduce((sum, f) => sum + Number(f.amountPaise || 0), 0);
+    const paidPaise = fees.reduce(
+      (sum, f) => sum + (f.status === "paid" ? Number(f.amountPaise || 0) : Number(f.paidPaise || 0)),
+      0
+    );
+    const duePaise = fees
+      .filter((f) => f.status !== "paid" && f.status !== "refunded")
+      .reduce((sum, f) => sum + Math.max(0, Number(f.amountPaise || 0) - Number(f.paidPaise || 0)), 0);
 
     const quizRows = attempts
       .map(

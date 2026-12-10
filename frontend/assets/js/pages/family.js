@@ -16,10 +16,11 @@ import {
   todayIso,
   toMs
 } from "../ui.js";
-import {clearPaymentNotice, getPaymentNoticeHtml, openRazorpayForFee, openRazorpayQrForFee} from "./fees.js";
+import {clearPaymentNotice, getFeeBalance, getPaymentNoticeHtml, openPaymentAmountDialog} from "./fees.js";
 
 const uiState = {
-  tab: "summary"
+  tab: "summary",
+  feesCache: []
 };
 
 export const familyPage = {
@@ -72,10 +73,14 @@ export const familyPage = {
       ? Math.round(scoredAttempts.reduce((acc, a) => acc + (a.score / a.total) * 100, 0) / scoredAttempts.length)
       : null;
 
+    uiState.feesCache = fees;
     const totalFeePaise = fees.reduce((s, f) => s + Number(f.amountPaise || 0), 0);
-    const paidFeePaise = fees.filter((f) => f.status === "paid").reduce((s, f) => s + Number(f.amountPaise || 0), 0);
+    const paidFeePaise = fees.reduce((s, f) => s + getFeeBalance(f).paidPaise, 0);
     const dueFeePaise = Math.max(0, totalFeePaise - paidFeePaise);
-    const overdueCount = fees.filter((f) => f.status === "overdue" || (f.status === "pending" && f.dueDate < todayIso())).length;
+    const overdueCount = fees.filter((f) => {
+      const bal = getFeeBalance(f);
+      return bal.remainingPaise > 0 && (f.status === "overdue" || f.dueDate < todayIso());
+    }).length;
 
     const tabsHtml = `
       <div class="tx-toolbar">
@@ -246,18 +251,35 @@ export const familyPage = {
       const feeRows = fees.length
         ? fees
             .map((f) => {
-              const isOverdue = f.status === "overdue" || (f.status === "pending" && f.dueDate < todayIso());
-              const pillCls = f.status === "paid" ? "ok" : f.status === "refunded" ? "warn" : isOverdue ? "bad" : "warn";
-              const statusTxt = f.status === "paid" ? "Paid" : f.status === "refunded" ? "Refunded" : isOverdue ? "Overdue" : "Pending";
+              const bal = getFeeBalance(f);
+              const isPaid = f.status === "paid" || bal.remainingPaise === 0;
+              const isPartial = !isPaid && f.status !== "refunded" && bal.paidPaise > 0;
+              const isOverdue = !isPaid && f.status !== "refunded" && (f.status === "overdue" || f.dueDate < todayIso());
+              const pillCls = isPaid ? "ok" : f.status === "refunded" ? "warn" : isOverdue ? "bad" : "warn";
+              const statusTxt = isPaid
+                ? "Paid"
+                : f.status === "refunded"
+                  ? "Refunded"
+                  : isPartial
+                    ? isOverdue
+                      ? "Partially paid · Overdue"
+                      : "Partially paid"
+                    : isOverdue
+                      ? "Overdue"
+                      : "Pending";
               return (
-                `<div class="tx-action-row">` +
-                `<div><strong>${esc(f.title)}</strong><div class="small text-muted">Due ${esc(f.dueDate)} · <strong>${esc(moneyInr(f))}</strong> <span class="pill ${pillCls} ms-1">${statusTxt}</span></div></div>` +
+                `<div class="tx-action-row flex-wrap">` +
+                `<div class="flex-grow-1 me-2">` +
+                `<strong>${esc(f.title)}</strong> <span class="pill ${pillCls} ms-1">${statusTxt}</span>` +
+                `<div class="small text-muted">Due ${esc(f.dueDate)} · Remaining: <strong>${esc(moneyInr({amountPaise: bal.remainingPaise}))}</strong> (Paid ${esc(moneyInr({amountPaise: bal.paidPaise}))} of ${esc(moneyInr({amountPaise: bal.totalPaise}))})</div>` +
+                `${renderBar(bal.pct)}` +
+                `</div>` +
                 `${
-                  f.status === "paid"
+                  isPaid
                     ? `<a class="btn btn-outline-dark btn-sm" target="_blank" rel="noopener" href="receipt.html?feeId=${encodeURIComponent(f.id)}">Receipt</a>`
                     : f.status === "refunded"
                       ? `<span class="small text-muted">Refunded</span>`
-                      : `<div class="d-flex flex-wrap gap-1"><button type="button" class="btn btn-mark btn-sm btn-fam-pay" data-id="${esc(f.id)}">Pay online</button><button type="button" class="btn btn-outline-dark btn-sm btn-fam-qr" data-id="${esc(f.id)}">Scan UPI QR</button></div>`
+                      : `<div class="d-flex flex-wrap gap-1 mt-1"><button type="button" class="btn btn-mark btn-sm btn-fam-pay" data-id="${esc(f.id)}">Pay online</button><button type="button" class="btn btn-outline-dark btn-sm btn-fam-qr" data-id="${esc(f.id)}">Scan UPI QR</button></div>`
                 }` +
                 `</div>`
               );
@@ -271,7 +293,7 @@ export const familyPage = {
               (p) =>
                 `<div class="tx-action-row">` +
                 `<div><strong>${esc(p.title || "Tuition Fee")}</strong><div class="small text-muted">Receipt <code>${esc(p.receiptNumber || p.id)}</code> · Txn <code>${esc(p.razorpayPaymentId || p.id)}</code> · ${esc(p.method || "razorpay")} · ${esc(p.paidDate || fmtDate(p.paidAt))}${p.refund_status ? ` · <span class="pill warn">Refund: ${esc(p.refund_status)}</span>` : ""}</div></div>` +
-                `<div class="d-flex align-items-center gap-2"><strong>${esc(moneyInr(p))}</strong><a class="btn btn-outline-dark btn-sm" target="_blank" rel="noopener" href="receipt.html?feeId=${encodeURIComponent(p.feeId)}">Receipt</a></div>` +
+                `<div class="d-flex align-items-center gap-2"><strong>${esc(moneyInr(p))}</strong><a class="btn btn-outline-dark btn-sm" target="_blank" rel="noopener" href="receipt.html?paymentId=${encodeURIComponent(p.id)}&feeId=${encodeURIComponent(p.feeId)}">Receipt</a></div>` +
                 `</div>`
             )
             .join("")
@@ -353,15 +375,16 @@ export const familyPage = {
       await navigate();
     });
 
+    const feeMap = new Map(uiState.feesCache.map((f) => [f.id, f]));
     document.querySelectorAll(".btn-fam-pay").forEach((btn) => {
       btn.addEventListener("click", () => {
-        openRazorpayForFee(btn.dataset.id, profile, navigate, btn);
+        openPaymentAmountDialog(feeMap.get(btn.dataset.id), profile, navigate, "checkout", btn);
       });
     });
 
     document.querySelectorAll(".btn-fam-qr").forEach((btn) => {
       btn.addEventListener("click", () => {
-        openRazorpayQrForFee(btn.dataset.id, profile, navigate, btn);
+        openPaymentAmountDialog(feeMap.get(btn.dataset.id), profile, navigate, "qr", btn);
       });
     });
   }

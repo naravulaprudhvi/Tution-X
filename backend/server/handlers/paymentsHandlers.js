@@ -2,11 +2,11 @@ const crypto = require("node:crypto");
 const config = require("../config");
 const {
   AppError,
+  authenticateRequest,
   hashIdentifier,
   isPlainObject,
   parseClassId,
   parseDateStr,
-  requireActiveStudent,
   requireActiveTeacher,
   sendUserNotifications,
   writeAuditLog
@@ -21,8 +21,12 @@ const getIstDateStr = (date = new Date()) =>
     day: "2-digit"
   }).format(date);
 
-const makeReceiptNumber = (feeId, dateStr) =>
-  `TX-${dateStr.replace(/-/g, "")}-${feeId.slice(0, 6).toUpperCase()}`;
+const makeReceiptNumber = (feeId, dateStr, paymentId = "") => {
+  const paySuffix = paymentId
+    ? `-${String(paymentId).replace(/[^A-Za-z0-9]/g, "").slice(-4).toUpperCase()}`
+    : "";
+  return `TX-${dateStr.replace(/-/g, "")}-${feeId.slice(0, 6).toUpperCase()}${paySuffix}`;
+};
 
 const timingSafeHexEqual = (a, b) => {
   if (typeof a !== "string" || typeof b !== "string") return false;
@@ -31,6 +35,74 @@ const timingSafeHexEqual = (a, b) => {
   if (bufA.length === 0 || bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
 };
+
+async function authenticateFeePayer(req, fee) {
+  const ctx = await authenticateRequest(req, ["student", "parent"]);
+  if (ctx.profile.role === "student") {
+    if (fee.student_uid !== ctx.uid) {
+      throw new AppError(403, "permission-denied", "You can only access your own fee records.");
+    }
+    return ctx;
+  }
+
+  // Linked parent authorization via server-side parent_children relation
+  const {data: link} = await ctx.supabase
+    .from("parent_children")
+    .select("student_id")
+    .eq("parent_id", ctx.uid)
+    .eq("student_id", fee.student_uid)
+    .maybeSingle();
+
+  if (!link) {
+    throw new AppError(403, "permission-denied", "You are not linked as an authorized parent for this student.");
+  }
+  return ctx;
+}
+
+async function getAuthoritativeBalance(supabase, fee) {
+  const totalPaise = Number(fee.amount_paise || 0);
+  const {data: payments} = await supabase
+    .from("fee_payments")
+    .select("id, amount_paise, refunded_paise, status")
+    .eq("fee_id", fee.id)
+    .in("status", ["captured", "recorded"]);
+
+  let sumNetPaid = 0;
+  for (const p of payments || []) {
+    const net = Math.max(0, Number(p.amount_paise || 0) - Number(p.refunded_paise || 0));
+    sumNetPaid += net;
+  }
+
+  const recordPaid = Number(fee.paid_paise || 0);
+  const paidPaise = Math.min(totalPaise, Math.max(recordPaid, sumNetPaid));
+  const outstandingPaise = fee.status === "paid" || fee.status === "refunded" ? 0 : Math.max(0, totalPaise - paidPaise);
+
+  return {totalPaise, paidPaise, outstandingPaise};
+}
+
+function validateRequestedPaymentPaise(rawAmountPaise, outstandingPaise) {
+  if (outstandingPaise <= 0) {
+    throw new AppError(409, "already-exists", "This fee has already been paid in full.");
+  }
+  if (outstandingPaise < 100) {
+    throw new AppError(400, "failed-precondition", "Fee amount must be at least Rs 1 (100 paise) for online payment.");
+  }
+  if (rawAmountPaise === undefined || rawAmountPaise === null || rawAmountPaise === "") {
+    return outstandingPaise;
+  }
+  const num = Number(rawAmountPaise);
+  if (!Number.isInteger(num) || num < 100) {
+    throw new AppError(400, "invalid-argument", "Payment amount must be a whole number of at least Rs 1 (100 paise).");
+  }
+  if (num > outstandingPaise) {
+    throw new AppError(
+      400,
+      "invalid-argument",
+      `Payment amount cannot exceed the remaining balance of Rs ${(outstandingPaise / 100).toLocaleString("en-IN")}.`
+    );
+  }
+  return num;
+}
 
 async function markFeePaidFromRazorpay({
   feeId,
@@ -44,93 +116,101 @@ async function markFeePaidFromRazorpay({
   const supabase = getSupabaseAdmin();
   const todayStr = getIstDateStr();
 
-  const [{data: fee}, {data: existingPay}] = await Promise.all([
-    supabase.from("fee_records").select("*").eq("id", feeId).maybeSingle(),
-    supabase.from("fee_payments").select("*").eq("id", razorpayPaymentId).maybeSingle()
-  ]);
-
-  if (!fee) throw new AppError(404, "not-found", "Fee record not found.");
-  if (existingPay || fee.status === "paid" || fee.status === "refunded") {
-    return {
-      ok: true,
-      alreadyPaid: true,
-      paymentId: fee.payment_id || razorpayPaymentId,
-      receiptNumber: fee.receipt_number || makeReceiptNumber(feeId, todayStr),
-      studentUid: fee.student_uid,
-      title: fee.title,
-      amountPaise: fee.amount_paise
-    };
-  }
-
-  if (expectedAmountPaise !== null && Number(expectedAmountPaise) !== Number(fee.amount_paise)) {
-    throw new AppError(400, "failed-precondition", "Payment amount does not match fee record.");
-  }
   if (expectedCurrency && String(expectedCurrency).toUpperCase() !== "INR") {
     throw new AppError(400, "failed-precondition", "Unsupported payment currency.");
   }
-  if (fee.razorpay_order_id && fee.razorpay_order_id !== razorpayOrderId) {
-    throw new AppError(400, "failed-precondition", "Order ID mismatch for this fee record.");
+
+  let payAmountPaise = expectedAmountPaise !== null ? Number(expectedAmountPaise) : null;
+  if (payAmountPaise === null) {
+    const {data: fee} = await supabase.from("fee_records").select("*").eq("id", feeId).maybeSingle();
+    if (!fee) throw new AppError(404, "not-found", "Fee record not found.");
+    const bal = await getAuthoritativeBalance(supabase, fee);
+    payAmountPaise = bal.outstandingPaise;
   }
 
-  const receiptNumber = makeReceiptNumber(feeId, todayStr);
+  if (!Number.isInteger(payAmountPaise) || payAmountPaise < 100) {
+    throw new AppError(400, "failed-precondition", "Invalid captured payment amount.");
+  }
+
+  const receiptNumber = makeReceiptNumber(feeId, todayStr, razorpayPaymentId);
   const nowIso = new Date().toISOString();
 
-  await supabase.from("fee_records").update({
-    status: "paid",
-    paid_paise: fee.amount_paise,
-    razorpay_order_id: razorpayOrderId,
-    payment_id: razorpayPaymentId,
-    payment_method: "razorpay",
-    receipt_number: receiptNumber,
-    paid_date: todayStr,
-    paid_at: nowIso
-  }).eq("id", feeId);
-
-  await supabase.from("fee_payments").upsert({
-    id: razorpayPaymentId,
-    fee_id: feeId,
-    student_uid: fee.student_uid,
-    student_name: fee.student_name || "",
-    class_id: fee.class_id || null,
-    title: fee.title || "",
-    amount_paise: fee.amount_paise,
-    currency: "INR",
-    method: "razorpay",
-    razorpay_order_id: razorpayOrderId,
-    razorpay_payment_id: razorpayPaymentId,
-    receipt_number: receiptNumber,
-    status: "captured",
-    source,
-    paid_date: todayStr,
-    paid_at: nowIso
+  const {data: rpcData, error: rpcErr} = await supabase.rpc("settle_fee_payment", {
+    p_fee_id: feeId,
+    p_payment_id: razorpayPaymentId,
+    p_amount_paise: payAmountPaise,
+    p_method: "razorpay",
+    p_status: "captured",
+    p_receipt_number: receiptNumber,
+    p_paid_date: todayStr,
+    p_paid_at: nowIso,
+    p_razorpay_order_id: razorpayOrderId,
+    p_razorpay_payment_id: razorpayPaymentId,
+    p_reference: null,
+    p_source: source,
+    p_recorded_by: null,
+    p_currency: expectedCurrency || "INR"
   });
 
-  await writeAuditLog("paymentVerified", actorUid || source, fee.student_uid, {
-    feeId,
-    paymentId: razorpayPaymentId,
-    amountPaise: fee.amount_paise,
-    source
-  });
+  if (rpcErr) {
+    throw new AppError(
+      500,
+      "internal",
+      rpcErr.code === "42883"
+        ? "Database migration 005_atomic_payment_rpc.sql must be applied before settling payments."
+        : "Could not save verified payment record."
+    );
+  }
+  if (!rpcData || !rpcData.ok) {
+    throw new AppError(
+      Number(rpcData?.http_status || 409),
+      rpcData?.code || "failed-precondition",
+      rpcData?.error || "Could not settle fee payment."
+    );
+  }
 
-  if (fee.student_uid) {
-    await sendUserNotifications({
-      uids: [fee.student_uid],
-      type: "payment_success",
-      title: `Payment received: ${fee.title}`,
-      body: `Rs ${Math.round(fee.amount_paise / 100).toLocaleString("en-IN")} paid. Receipt ${receiptNumber}.`,
-      linkHash: "#family",
-      eventKey: `pay_ok_${razorpayPaymentId}`
+  if (!rpcData.already_paid) {
+    await writeAuditLog("paymentVerified", actorUid || source, rpcData.student_uid, {
+      feeId,
+      paymentId: razorpayPaymentId,
+      amountPaise: rpcData.amount_paise,
+      newPaidPaise: rpcData.paid_paise,
+      remainingPaise: rpcData.remaining_paise,
+      nextStatus: rpcData.fee_status,
+      source
     });
+
+    if (rpcData.student_uid) {
+      const paidRs = Math.round(rpcData.amount_paise / 100).toLocaleString("en-IN");
+      const remRs = Math.round(rpcData.remaining_paise / 100).toLocaleString("en-IN");
+      await sendUserNotifications({
+        uids: [rpcData.student_uid],
+        type: "payment_success",
+        title:
+          rpcData.remaining_paise === 0
+            ? `Fee paid in full: ${rpcData.title}`
+            : `Partial payment received: ${rpcData.title}`,
+        body:
+          rpcData.remaining_paise === 0
+            ? `Rs ${paidRs} paid. Receipt ${rpcData.receipt_number}.`
+            : `Rs ${paidRs} paid (Remaining balance: Rs ${remRs}). Receipt ${rpcData.receipt_number}.`,
+        linkHash: "#family",
+        eventKey: `pay_ok_${razorpayPaymentId}`
+      });
+    }
   }
 
   return {
     ok: true,
-    alreadyPaid: false,
-    paymentId: razorpayPaymentId,
-    receiptNumber,
-    studentUid: fee.student_uid,
-    title: fee.title,
-    amountPaise: fee.amount_paise
+    alreadyPaid: Boolean(rpcData.already_paid),
+    paymentId: rpcData.payment_id,
+    receiptNumber: rpcData.receipt_number,
+    studentUid: rpcData.student_uid,
+    title: rpcData.title,
+    amountPaise: rpcData.amount_paise,
+    paidPaise: rpcData.paid_paise,
+    remainingPaise: rpcData.remaining_paise,
+    feeStatus: rpcData.fee_status
   };
 }
 
@@ -218,7 +298,7 @@ async function recordOfflinePayment(req, body) {
   const {uid} = await requireActiveTeacher(req);
   if (!isPlainObject(body)) throw new AppError(400, "invalid-argument", "Invalid request payload.");
 
-  const {feeId, method, reference, paidDate} = body;
+  const {feeId, method, reference, paidDate, amountPaise} = body;
   if (typeof feeId !== "string" || !feeId.trim()) throw new AppError(400, "invalid-argument", "Valid feeId required.");
   const allowedMethods = new Set(["cash", "upi", "bank_transfer", "cheque"]);
   if (!allowedMethods.has(method)) {
@@ -231,60 +311,82 @@ async function recordOfflinePayment(req, body) {
   const supabase = getSupabaseAdmin();
   const {data: fee} = await supabase.from("fee_records").select("*").eq("id", feeId.trim()).maybeSingle();
   if (!fee) throw new AppError(404, "not-found", "Fee record not found.");
-  if (fee.status === "paid") throw new AppError(409, "already-exists", "This fee record is already marked paid.");
+  if (fee.status === "paid" || fee.status === "refunded") {
+    throw new AppError(409, "already-exists", "This fee record is already settled.");
+  }
 
-  const paymentId = `offline_${fee.id}`;
-  const receiptNumber = makeReceiptNumber(fee.id, cleanDate);
+  const bal = await getAuthoritativeBalance(supabase, fee);
+  const payPaise = validateRequestedPaymentPaise(amountPaise, bal.outstandingPaise);
+
+  const paymentId = `offline_${fee.id}_${Date.now().toString(36)}_${crypto.randomBytes(2).toString("hex")}`;
+  const receiptNumber = makeReceiptNumber(fee.id, cleanDate, paymentId);
   const nowIso = new Date().toISOString();
+  const cleanRef = typeof reference === "string" ? reference.trim().slice(0, 80) : null;
 
-  await supabase.from("fee_records").update({
-    status: "paid",
-    paid_paise: fee.amount_paise,
-    payment_id: paymentId,
-    payment_method: method,
-    receipt_number: receiptNumber,
-    paid_date: cleanDate,
-    paid_at: nowIso
-  }).eq("id", fee.id);
-
-  await supabase.from("fee_payments").insert({
-    id: paymentId,
-    fee_id: fee.id,
-    student_uid: fee.student_uid,
-    student_name: fee.student_name || "",
-    class_id: fee.class_id || null,
-    title: fee.title || "",
-    amount_paise: fee.amount_paise,
-    currency: "INR",
-    method,
-    reference: typeof reference === "string" ? reference.trim().slice(0, 80) : null,
-    receipt_number: receiptNumber,
-    status: "recorded",
-    recorded_by: uid,
-    paid_date: cleanDate,
-    paid_at: nowIso
+  const {data: rpcData, error: rpcErr} = await supabase.rpc("settle_fee_payment", {
+    p_fee_id: fee.id,
+    p_payment_id: paymentId,
+    p_amount_paise: payPaise,
+    p_method: method,
+    p_status: "recorded",
+    p_receipt_number: receiptNumber,
+    p_paid_date: cleanDate,
+    p_paid_at: nowIso,
+    p_razorpay_order_id: null,
+    p_razorpay_payment_id: null,
+    p_reference: cleanRef,
+    p_source: "recordOfflinePayment",
+    p_recorded_by: uid,
+    p_currency: "INR"
   });
 
-  await writeAuditLog("offlinePayment", uid, fee.student_uid, {
+  if (rpcErr) {
+    throw new AppError(
+      500,
+      "internal",
+      rpcErr.code === "42883"
+        ? "Database migration 005_atomic_payment_rpc.sql must be applied before recording payments."
+        : "Could not record offline payment."
+    );
+  }
+  if (!rpcData || !rpcData.ok) {
+    throw new AppError(
+      Number(rpcData?.http_status || 409),
+      rpcData?.code || "failed-precondition",
+      rpcData?.error || "Could not record offline payment."
+    );
+  }
+
+  await writeAuditLog("offlinePayment", uid, rpcData.student_uid, {
     feeId: fee.id,
-    paymentId,
-    amountPaise: fee.amount_paise,
+    paymentId: rpcData.payment_id,
+    amountPaise: rpcData.amount_paise,
+    newPaidPaise: rpcData.paid_paise,
+    remainingPaise: rpcData.remaining_paise,
     method
   });
 
   await sendUserNotifications({
-    uids: [fee.student_uid],
+    uids: [rpcData.student_uid],
     type: "payment_success",
-    title: `Payment recorded: ${fee.title}`,
-    body: `Rs ${Math.round(fee.amount_paise / 100).toLocaleString("en-IN")} (${method}). Receipt ${receiptNumber}.`,
+    title:
+      rpcData.remaining_paise === 0
+        ? `Payment recorded: ${rpcData.title}`
+        : `Partial payment recorded: ${rpcData.title}`,
+    body: `Rs ${Math.round(rpcData.amount_paise / 100).toLocaleString("en-IN")} (${method}). Receipt ${rpcData.receipt_number}.`,
     linkHash: "#family"
   });
 
-  return {ok: true, paymentId, receiptNumber};
+  return {
+    ok: true,
+    paymentId: rpcData.payment_id,
+    receiptNumber: rpcData.receipt_number,
+    paidPaise: rpcData.paid_paise,
+    remainingPaise: rpcData.remaining_paise
+  };
 }
 
 async function createPaymentOrder(req, body) {
-  const {uid} = await requireActiveStudent(req);
   const feeId = body && typeof body.feeId === "string" ? body.feeId.trim() : "";
   if (!feeId) throw new AppError(400, "invalid-argument", "Valid feeId is required.");
 
@@ -295,23 +397,29 @@ async function createPaymentOrder(req, body) {
   const supabase = getSupabaseAdmin();
   const {data: fee} = await supabase.from("fee_records").select("*").eq("id", feeId).maybeSingle();
   if (!fee) throw new AppError(404, "not-found", "Fee record not found.");
-  if (fee.student_uid !== uid) throw new AppError(403, "permission-denied", "You can only pay your own fee records.");
+
+  const {uid} = await authenticateFeePayer(req, fee);
   if (fee.status === "paid") throw new AppError(409, "already-exists", "This fee is already paid.");
   if (fee.status === "refunded") throw new AppError(409, "failed-precondition", "This fee has already been refunded.");
 
-  const amountPaise = Number(fee.amount_paise);
-  if (!Number.isInteger(amountPaise) || amountPaise < 100) {
-    throw new AppError(400, "invalid-argument", "Fee amount must be at least Rs 1 (100 paise).");
-  }
+  const bal = await getAuthoritativeBalance(supabase, fee);
+  const amountPaise = validateRequestedPaymentPaise(body?.amountPaise, bal.outstandingPaise);
+
   const authHeader = "Basic " + Buffer.from(`${config.RAZORPAY_KEY_ID}:${config.RAZORPAY_KEY_SECRET}`).toString("base64");
+  const uniqueReceipt = `tx_${feeId.slice(0, 18)}_${Date.now().toString(36)}`;
   const resp = await fetch("https://api.razorpay.com/v1/orders", {
     method: "POST",
     headers: {"Authorization": authHeader, "Content-Type": "application/json"},
     body: JSON.stringify({
       amount: amountPaise,
       currency: "INR",
-      receipt: `tx_${feeId.slice(0, 32)}`,
-      notes: {feeId, studentUid: uid}
+      receipt: uniqueReceipt,
+      notes: {
+        feeId,
+        studentUid: fee.student_uid,
+        payerUid: uid,
+        requestedAmountPaise: String(amountPaise)
+      }
     })
   });
   if (!resp.ok) {
@@ -327,6 +435,9 @@ async function createPaymentOrder(req, body) {
     ok: true,
     orderId: order.id,
     amountPaise,
+    totalFeePaise: bal.totalPaise,
+    paidPaise: bal.paidPaise,
+    remainingPaise: bal.outstandingPaise,
     currency: "INR",
     keyId: config.RAZORPAY_KEY_ID,
     feeTitle: fee.title || "Tuition Fee"
@@ -351,7 +462,6 @@ async function fetchQrImageAsDataUrl(imageUrl, authHeader) {
 }
 
 async function createPaymentQr(req, body) {
-  const {uid, profile} = await requireActiveStudent(req);
   const feeId = body && typeof body.feeId === "string" ? body.feeId.trim() : "";
   if (!feeId) throw new AppError(400, "invalid-argument", "Valid feeId is required.");
 
@@ -362,14 +472,13 @@ async function createPaymentQr(req, body) {
   const supabase = getSupabaseAdmin();
   const {data: fee} = await supabase.from("fee_records").select("*").eq("id", feeId).maybeSingle();
   if (!fee) throw new AppError(404, "not-found", "Fee record not found.");
-  if (fee.student_uid !== uid) throw new AppError(403, "permission-denied", "You can only generate QR codes for your own fee records.");
+
+  const {uid, profile} = await authenticateFeePayer(req, fee);
   if (fee.status === "paid") throw new AppError(409, "already-exists", "This fee is already paid.");
   if (fee.status === "refunded") throw new AppError(409, "failed-precondition", "This fee has already been refunded.");
 
-  const amountPaise = Number(fee.amount_paise);
-  if (!Number.isInteger(amountPaise) || amountPaise < 100) {
-    throw new AppError(400, "invalid-argument", "Fee amount must be at least Rs 1 (100 paise).");
-  }
+  const bal = await getAuthoritativeBalance(supabase, fee);
+  const amountPaise = validateRequestedPaymentPaise(body?.amountPaise, bal.outstandingPaise);
 
   const closeBy = Math.floor(Date.now() / 1000) + 15 * 60;
   const authHeader = "Basic " + Buffer.from(`${config.RAZORPAY_KEY_ID}:${config.RAZORPAY_KEY_SECRET}`).toString("base64");
@@ -386,7 +495,9 @@ async function createPaymentQr(req, body) {
       close_by: closeBy,
       notes: {
         feeId,
-        studentUid: uid
+        studentUid: fee.student_uid,
+        payerUid: uid,
+        requestedAmountPaise: String(amountPaise)
       }
     })
   });
@@ -415,6 +526,9 @@ async function createPaymentQr(req, body) {
     imageUrl,
     fallbackUrl: qr.image_url,
     amountPaise,
+    totalFeePaise: bal.totalPaise,
+    paidPaise: bal.paidPaise,
+    remainingPaise: bal.outstandingPaise,
     currency: "INR",
     feeTitle: fee.title || "Tuition Fee",
     studentName: fee.student_name || profile.name || "Student",
@@ -425,7 +539,6 @@ async function createPaymentQr(req, body) {
 }
 
 async function checkPaymentQrStatus(req, body) {
-  const {uid} = await requireActiveStudent(req);
   const feeId = body && typeof body.feeId === "string" ? body.feeId.trim() : "";
   const qrId = body && typeof body.qrId === "string" ? body.qrId.trim() : "";
   if (!feeId || !qrId) throw new AppError(400, "invalid-argument", "Valid feeId and qrId are required.");
@@ -437,7 +550,8 @@ async function checkPaymentQrStatus(req, body) {
   const supabase = getSupabaseAdmin();
   const {data: fee} = await supabase.from("fee_records").select("*").eq("id", feeId).maybeSingle();
   if (!fee) throw new AppError(404, "not-found", "Fee record not found.");
-  if (fee.student_uid !== uid) throw new AppError(403, "permission-denied", "You can only check your own fee records.");
+
+  const {uid} = await authenticateFeePayer(req, fee);
 
   if (fee.status === "paid") {
     return {
@@ -445,7 +559,9 @@ async function checkPaymentQrStatus(req, body) {
       status: "paid",
       alreadyPaid: true,
       paymentId: fee.payment_id || null,
-      receiptNumber: fee.receipt_number || null
+      receiptNumber: fee.receipt_number || null,
+      paidPaise: Number(fee.paid_paise || fee.amount_paise),
+      remainingPaise: 0
     };
   }
 
@@ -458,7 +574,7 @@ async function checkPaymentQrStatus(req, body) {
     throw new AppError(502, "upstream-error", "Could not fetch QR code status from Razorpay.");
   }
   const qr = await qrResp.json();
-  if (qr.notes?.feeId !== feeId || qr.notes?.studentUid !== uid) {
+  if (qr.notes?.feeId !== feeId || qr.notes?.studentUid !== fee.student_uid) {
     throw new AppError(403, "permission-denied", "QR code does not belong to this fee record.");
   }
 
@@ -473,7 +589,8 @@ async function checkPaymentQrStatus(req, body) {
     const capturedPay = items.find(
       (p) =>
         String(p.status || "").toLowerCase() === "captured" &&
-        Number(p.amount) === Number(fee.amount_paise) &&
+        Number.isInteger(Number(p.amount)) &&
+        Number(p.amount) >= 100 &&
         String(p.currency || "").toUpperCase() === "INR"
     );
     if (capturedPay) {
@@ -488,10 +605,13 @@ async function checkPaymentQrStatus(req, body) {
       });
       return {
         ok: true,
-        status: "paid",
+        status: marked.remainingPaise === 0 ? "paid" : "partially_paid",
         alreadyPaid: marked.alreadyPaid,
         paymentId: marked.paymentId,
-        receiptNumber: marked.receiptNumber
+        receiptNumber: marked.receiptNumber,
+        amountPaise: marked.amountPaise,
+        paidPaise: marked.paidPaise,
+        remainingPaise: marked.remainingPaise
       };
     }
     hasAuthorizedOnly = items.some((p) => String(p.status || "").toLowerCase() === "authorized");
@@ -516,7 +636,6 @@ async function checkPaymentQrStatus(req, body) {
 }
 
 async function verifyPayment(req, body) {
-  const {uid} = await requireActiveStudent(req);
   if (!isPlainObject(body)) throw new AppError(400, "invalid-argument", "Invalid verification payload.");
 
   const {feeId, razorpayOrderId, razorpayPaymentId, razorpaySignature} = body;
@@ -530,13 +649,11 @@ async function verifyPayment(req, body) {
   const supabase = getSupabaseAdmin();
   const {data: fee} = await supabase.from("fee_records").select("*").eq("id", String(feeId).trim()).maybeSingle();
   if (!fee) throw new AppError(404, "not-found", "Fee record not found.");
-  if (fee.student_uid !== uid) throw new AppError(403, "permission-denied", "You can only verify your own fee records.");
+
+  const {uid} = await authenticateFeePayer(req, fee);
 
   const cleanOrderId = String(razorpayOrderId).trim();
   const cleanPaymentId = String(razorpayPaymentId).trim();
-  if (fee.razorpay_order_id && fee.razorpay_order_id !== cleanOrderId) {
-    throw new AppError(400, "failed-precondition", "Order ID does not match this fee record.");
-  }
 
   const expectedSig = crypto
     .createHmac("sha256", config.RAZORPAY_KEY_SECRET)
@@ -561,6 +678,9 @@ async function verifyPayment(req, body) {
     const rzpPay = await payResp.json();
     if (rzpPay.order_id && rzpPay.order_id !== cleanOrderId) {
       throw new AppError(400, "failed-precondition", "Payment order mismatch detected.");
+    }
+    if (rzpPay.notes?.feeId && rzpPay.notes.feeId !== fee.id) {
+      throw new AppError(403, "permission-denied", "Payment fee reference mismatch detected.");
     }
     if (String(rzpPay.status || "").toLowerCase() !== "captured") {
       throw new AppError(
@@ -640,18 +760,26 @@ async function razorpayWebhookHandler(req, res) {
   const eventDocId = rawEventId ? hashIdentifier(rawEventId) : null;
 
   if (eventDocId) {
-    const {data: existingEvt} = await supabase.from("razorpay_events").select("*").eq("id", eventDocId).maybeSingle();
-    if (existingEvt && existingEvt.status === "processed") {
-      res.writeHead(200, {"Content-Type": "application/json"});
-      res.end(JSON.stringify({ok: true, duplicateEvent: true, ...(existingEvt.outcome || {})}));
-      return;
-    }
-    await supabase.from("razorpay_events").upsert({
+    const {error: claimErr} = await supabase.from("razorpay_events").insert({
       id: eventDocId,
       event_id: rawEventId,
       event_name: eventName,
       status: "processing"
     });
+    if (claimErr) {
+      const {data: existingEvt} = await supabase.from("razorpay_events").select("*").eq("id", eventDocId).maybeSingle();
+      if (existingEvt && existingEvt.status === "processed") {
+        res.writeHead(200, {"Content-Type": "application/json"});
+        res.end(JSON.stringify({ok: true, duplicateEvent: true, ...(existingEvt.outcome || {})}));
+        return;
+      }
+      if (existingEvt && existingEvt.status === "error") {
+        await supabase
+          .from("razorpay_events")
+          .update({status: "processing", error_message: null})
+          .eq("id", eventDocId);
+      }
+    }
   }
 
   try {
@@ -696,38 +824,42 @@ async function razorpayWebhookHandler(req, res) {
         }
         out = {ok: true, refundStatus: curRef ? curRef.status : "created", alreadyProcessed: Boolean(curRef)};
       } else if (eventName === "refund.processed") {
-        if (!curRef || !curRef.applied_to_totals) {
-          const newRefAmt = Math.min(Number(pay.amount_paise), Number(pay.refunded_paise || 0) + refundAmt);
-          const refStatus = newRefAmt >= Number(pay.amount_paise) ? "full" : "partial";
-          await supabase.from("fee_refunds").upsert({
-            id: refundId,
-            payment_id: payId,
-            fee_id: pay.fee_id,
-            student_uid: pay.student_uid,
-            student_name: pay.student_name,
-            class_id: pay.class_id,
-            amount_paise: refundAmt,
-            status: "processed",
-            applied_to_totals: true,
-            processed_at: new Date().toISOString()
-          });
-          await supabase.from("fee_payments").update({refunded_paise: newRefAmt, refund_status: refStatus, latest_refund_id: refundId}).eq("id", payId);
-          if (pay.fee_id) {
-            await supabase.from("fee_records").update({
-              refunded_paise: newRefAmt,
-              refund_status: refStatus,
-              ...(refStatus === "full" ? {status: "refunded"} : {})
-            }).eq("id", pay.fee_id);
-          }
+        const {data: refRpc, error: refErr} = await supabase.rpc("apply_fee_refund", {
+          p_refund_id: refundId,
+          p_payment_id: payId,
+          p_amount_paise: refundAmt,
+          p_processed_at: new Date().toISOString()
+        });
+        if (refErr) {
+          throw new AppError(
+            500,
+            "internal",
+            refErr.code === "42883"
+              ? "Database migration 005_atomic_payment_rpc.sql must be applied before processing refunds."
+              : "Could not apply payment refund."
+          );
+        }
+        if (!refRpc || !refRpc.ok) {
+          throw new AppError(
+            Number(refRpc?.http_status || 400),
+            refRpc?.code || "failed-precondition",
+            refRpc?.error || "Could not process refund."
+          );
+        }
+        if (!refRpc.already_processed && refRpc.student_uid) {
           await sendUserNotifications({
-            uids: [pay.student_uid],
+            uids: [refRpc.student_uid],
             type: "refund_processed",
-            title: `Refund processed: ${pay.title}`,
-            body: `Rs ${Math.round(refundAmt / 100).toLocaleString("en-IN")} refund has been processed.`,
+            title: `Refund processed: ${refRpc.title}`,
+            body: `Rs ${Math.round(refRpc.refund_amount_paise / 100).toLocaleString("en-IN")} refund has been processed.`,
             linkHash: "#family"
           });
         }
-        out = {ok: true, refundStatus: "processed", alreadyProcessed: Boolean(curRef?.applied_to_totals)};
+        out = {
+          ok: true,
+          refundStatus: "processed",
+          alreadyProcessed: Boolean(refRpc.already_processed)
+        };
       } else {
         if (!curRef || curRef.status !== "processed") {
           await supabase.from("fee_refunds").upsert({
@@ -786,16 +918,28 @@ async function razorpayWebhookHandler(req, res) {
           res.end(JSON.stringify({ok: false, error: `Only captured payments mark fees paid (got ${paymentEntity.status}).`}));
           return;
         }
+        const paidAmt =
+          typeof paymentEntity?.amount === "number"
+            ? paymentEntity.amount
+            : typeof orderEntity?.amount_paid === "number"
+              ? orderEntity.amount_paid
+              : null;
         const result = await markFeePaidFromRazorpay({
           feeId,
           razorpayOrderId: orderId,
           razorpayPaymentId: payId,
           source: eventName === "qr_code.credited" ? "razorpayQrWebhook" : "razorpayWebhook",
           actorUid: "razorpayWebhook",
-          expectedAmountPaise: typeof paymentEntity?.amount === "number" ? paymentEntity.amount : null,
-          expectedCurrency: paymentEntity?.currency || null
+          expectedAmountPaise: paidAmt,
+          expectedCurrency: paymentEntity?.currency || orderEntity?.currency || null
         });
-        out = {ok: true, alreadyPaid: result.alreadyPaid, receiptNumber: result.receiptNumber};
+        out = {
+          ok: true,
+          alreadyPaid: result.alreadyPaid,
+          receiptNumber: result.receiptNumber,
+          paidPaise: result.paidPaise,
+          remainingPaise: result.remainingPaise
+        };
       }
     }
 
@@ -811,10 +955,14 @@ async function razorpayWebhookHandler(req, res) {
     res.end(JSON.stringify(out));
   } catch (err) {
     if (eventDocId) {
-      await supabase.from("razorpay_events").update({
-        status: "error",
-        error_message: String(err?.message || "failed").slice(0, 200)
-      }).eq("id", eventDocId).catch(() => {});
+      try {
+        await supabase.from("razorpay_events").update({
+          status: "error",
+          error_message: String(err?.message || "failed").slice(0, 200)
+        }).eq("id", eventDocId);
+      } catch {
+        // Ignore logging update failure during error response
+      }
     }
     res.writeHead(err instanceof AppError ? err.statusCode : 500, {"Content-Type": "application/json"});
     res.end(JSON.stringify({ok: false, error: err?.message || "Webhook failed"}));
@@ -828,13 +976,16 @@ async function runFeeReminders(todayStr = getIstDateStr(), actorUid = "scheduler
   const {data: fees} = await supabase
     .from("fee_records")
     .select("*")
-    .in("status", ["pending", "overdue"]);
+    .in("status", ["pending", "partially_paid", "overdue"]);
 
   let sent = 0;
   let skipped = 0;
   let markedOverdue = 0;
 
   for (const fee of fees || []) {
+    const remainingPaise = Math.max(0, Number(fee.amount_paise || 0) - Number(fee.paid_paise || 0));
+    if (remainingPaise <= 0) continue;
+
     const dueStr = parseDateStr(fee.due_date);
     if (!dueStr) continue;
     const dueMs = Date.parse(`${dueStr}T00:00:00Z`);
@@ -864,7 +1015,7 @@ async function runFeeReminders(todayStr = getIstDateStr(), actorUid = "scheduler
       student_uid: fee.student_uid,
       student_name: fee.student_name || "",
       title: fee.title || "",
-      amount_paise: fee.amount_paise,
+      amount_paise: remainingPaise,
       due_date: dueStr,
       type: reminderType,
       date: todayStr,
@@ -875,13 +1026,13 @@ async function runFeeReminders(todayStr = getIstDateStr(), actorUid = "scheduler
       continue;
     }
 
-    const rupees = Math.round(Number(fee.amount_paise || 0) / 100).toLocaleString("en-IN");
+    const rupees = Math.round(remainingPaise / 100).toLocaleString("en-IN");
     const msg =
       reminderType === "upcoming_3d"
-        ? `Reminder: ${fee.title} (Rs ${rupees}) is due in 3 days (${dueStr}).`
+        ? `Reminder: ${fee.title} (Remaining Rs ${rupees}) is due in 3 days (${dueStr}).`
         : reminderType === "due_today"
-          ? `Due today: ${fee.title} (Rs ${rupees}) is due today (${dueStr}).`
-          : `Overdue: ${fee.title} (Rs ${rupees}) was due on ${dueStr}. Please pay soon.`;
+          ? `Due today: ${fee.title} (Remaining Rs ${rupees}) is due today (${dueStr}).`
+          : `Overdue: ${fee.title} (Remaining Rs ${rupees}) was due on ${dueStr}. Please pay soon.`;
 
     await sendUserNotifications({
       uids: [fee.student_uid],

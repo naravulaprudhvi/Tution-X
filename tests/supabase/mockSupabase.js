@@ -201,8 +201,270 @@ function createMemorySupabase(initialTables = {}, initialUsers = {}) {
     return builder;
   }
 
+  // Database-level row locks per fee_id simulating PostgreSQL SELECT ... FOR UPDATE
+  const feeLocks = new Map();
+  const withDbRowLock = (feeId, fn) => {
+    const key = String(feeId || "__none__");
+    const prev = feeLocks.get(key) || Promise.resolve();
+    const next = prev.catch(() => {}).then(fn);
+    const tail = next
+      .catch(() => {})
+      .finally(() => {
+        if (feeLocks.get(key) === tail) feeLocks.delete(key);
+      });
+    feeLocks.set(key, tail);
+    return next;
+  };
+
+  async function rpc(fnName, params = {}) {
+    if (fnName === "settle_fee_payment") {
+      const feeId = String(params.p_fee_id || "").trim();
+      const paymentId = String(params.p_payment_id || "").trim();
+      const amountPaise = Number(params.p_amount_paise);
+      const currency = String(params.p_currency || "INR").toUpperCase();
+      const status = String(params.p_status || "");
+
+      if (!feeId || !paymentId) {
+        return {data: {ok: false, http_status: 400, code: "invalid-argument", error: "Valid fee and payment identifiers are required."}, error: null};
+      }
+      if (currency !== "INR") {
+        return {data: {ok: false, http_status: 400, code: "failed-precondition", error: "Unsupported payment currency."}, error: null};
+      }
+      if (!["captured", "recorded"].includes(status)) {
+        return {data: {ok: false, http_status: 400, code: "failed-precondition", error: "Only captured or recorded payments can settle fees."}, error: null};
+      }
+      if (!Number.isInteger(amountPaise) || amountPaise < 100) {
+        return {data: {ok: false, http_status: 400, code: "invalid-argument", error: "Payment amount must be at least Rs 1 (100 paise)."}, error: null};
+      }
+
+      return withDbRowLock(feeId, async () => {
+        const feeList = ensureTable("fee_records");
+        const payList = ensureTable("fee_payments");
+
+        const fee = feeList.find((r) => r.id === feeId);
+        // Yield across async boundary to ensure any missing lock would cause write-skew races
+        await Promise.resolve();
+        if (!fee) {
+          return {data: {ok: false, http_status: 404, code: "not-found", error: "Fee record not found."}, error: null};
+        }
+
+        const sumNetPaid = payList
+          .filter((p) => p.fee_id === fee.id && ["captured", "recorded"].includes(p.status))
+          .reduce((acc, p) => acc + Math.max(0, Number(p.amount_paise || 0) - Number(p.refunded_paise || 0)), 0);
+
+        const paidPaise = Math.min(Number(fee.amount_paise || 0), Math.max(Number(fee.paid_paise || 0), sumNetPaid));
+        const outstandingPaise =
+          fee.status === "paid" || fee.status === "refunded"
+            ? 0
+            : Math.max(0, Number(fee.amount_paise || 0) - paidPaise);
+
+        const existingPay = payList.find((p) => p.id === paymentId);
+        if (existingPay) {
+          if (existingPay.fee_id !== fee.id) {
+            return {data: {ok: false, http_status: 409, code: "already-exists", error: "Payment ID already belongs to a different fee record."}, error: null};
+          }
+          return {
+            data: {
+              ok: true,
+              already_paid: true,
+              payment_id: existingPay.id,
+              receipt_number: existingPay.receipt_number,
+              student_uid: fee.student_uid,
+              title: fee.title,
+              amount_paise: existingPay.amount_paise,
+              paid_paise: paidPaise,
+              remaining_paise: outstandingPaise,
+              fee_status: fee.status
+            },
+            error: null
+          };
+        }
+
+        if (fee.status === "paid" || fee.status === "refunded" || outstandingPaise <= 0) {
+          return {data: {ok: false, http_status: 409, code: "already-exists", error: "This fee record is already settled."}, error: null};
+        }
+
+        if (amountPaise > outstandingPaise) {
+          return {
+            data: {
+              ok: false,
+              http_status: 409,
+              code: "failed-precondition",
+              error: `Captured amount (Rs ${amountPaise / 100}) exceeds remaining balance (Rs ${outstandingPaise / 100}).`
+            },
+            error: null
+          };
+        }
+
+        const newPaidPaise = paidPaise + amountPaise;
+        const remainingPaise = Math.max(0, Number(fee.amount_paise || 0) - newPaidPaise);
+        const nextStatus = remainingPaise === 0 ? "paid" : "partially_paid";
+        const paidAt = params.p_paid_at || new Date().toISOString();
+
+        await Promise.resolve();
+
+        payList.push({
+          id: paymentId,
+          fee_id: fee.id,
+          student_uid: fee.student_uid,
+          student_name: fee.student_name || "",
+          class_id: fee.class_id || null,
+          title: fee.title || "",
+          amount_paise: amountPaise,
+          currency,
+          method: params.p_method,
+          reference: params.p_reference || null,
+          razorpay_order_id: params.p_razorpay_order_id || null,
+          razorpay_payment_id: params.p_razorpay_payment_id || null,
+          receipt_number: params.p_receipt_number,
+          status,
+          refund_status: null,
+          refunded_paise: 0,
+          source: params.p_source || null,
+          recorded_by: params.p_recorded_by || null,
+          paid_date: params.p_paid_date,
+          paid_at: paidAt,
+          created_at: new Date().toISOString()
+        });
+
+        fee.status = nextStatus;
+        fee.paid_paise = newPaidPaise;
+        if (params.p_razorpay_order_id) fee.razorpay_order_id = params.p_razorpay_order_id;
+        fee.payment_id = paymentId;
+        fee.payment_method = params.p_method;
+        fee.receipt_number = params.p_receipt_number;
+        fee.paid_date = params.p_paid_date;
+        fee.paid_at = paidAt;
+
+        return {
+          data: {
+            ok: true,
+            already_paid: false,
+            payment_id: paymentId,
+            receipt_number: params.p_receipt_number,
+            student_uid: fee.student_uid,
+            title: fee.title,
+            amount_paise: amountPaise,
+            paid_paise: newPaidPaise,
+            remaining_paise: remainingPaise,
+            fee_status: nextStatus
+          },
+          error: null
+        };
+      });
+    }
+
+    if (fnName === "apply_fee_refund") {
+      const refundId = String(params.p_refund_id || "").trim();
+      const paymentId = String(params.p_payment_id || "").trim();
+      if (!refundId || !paymentId) {
+        return {data: {ok: false, http_status: 400, code: "invalid-argument", error: "Missing refund identifiers."}, error: null};
+      }
+      const payList = ensureTable("fee_payments");
+      const feeList = ensureTable("fee_records");
+      const refList = ensureTable("fee_refunds");
+      const initialPay = payList.find((p) => p.id === paymentId);
+      if (!initialPay) {
+        return {data: {ok: false, http_status: 404, code: "not-found", error: "Payment not found."}, error: null};
+      }
+
+      return withDbRowLock(initialPay.fee_id || paymentId, async () => {
+        const pay = payList.find((p) => p.id === paymentId);
+        const fee = pay.fee_id ? feeList.find((f) => f.id === pay.fee_id) : null;
+        let curRef = refList.find((r) => r.id === refundId);
+        await Promise.resolve();
+
+        if (curRef && curRef.applied_to_totals) {
+          return {
+            data: {
+              ok: true,
+              refund_status: "processed",
+              already_processed: true,
+              refund_amount_paise: curRef.amount_paise,
+              student_uid: pay.student_uid,
+              title: pay.title
+            },
+            error: null
+          };
+        }
+
+        const refundAmt = Number(params.p_amount_paise || 0) || Number(pay.amount_paise);
+        if (refundAmt <= 0) {
+          return {data: {ok: false, http_status: 400, code: "invalid-argument", error: "Refund amount must be positive."}, error: null};
+        }
+
+        const newPayRef = Math.min(Number(pay.amount_paise), Number(pay.refunded_paise || 0) + refundAmt);
+        const payRefStatus = newPayRef >= Number(pay.amount_paise) ? "full" : "partial";
+        const nowIso = params.p_processed_at || new Date().toISOString();
+
+        if (curRef) {
+          Object.assign(curRef, {amount_paise: refundAmt, status: "processed", applied_to_totals: true, processed_at: nowIso});
+        } else {
+          refList.push({
+            id: refundId,
+            payment_id: pay.id,
+            fee_id: pay.fee_id,
+            student_uid: pay.student_uid,
+            student_name: pay.student_name,
+            class_id: pay.class_id,
+            amount_paise: refundAmt,
+            status: "processed",
+            applied_to_totals: true,
+            processed_at: nowIso,
+            created_at: nowIso
+          });
+        }
+
+        pay.refunded_paise = newPayRef;
+        pay.refund_status = payRefStatus;
+        pay.latest_refund_id = refundId;
+
+        let netPaid = 0;
+        let feeStatus = fee ? fee.status : null;
+        if (fee) {
+          netPaid = payList
+            .filter((p) => p.fee_id === fee.id && ["captured", "recorded"].includes(p.status))
+            .reduce((acc, p) => acc + Math.max(0, Number(p.amount_paise || 0) - Number(p.refunded_paise || 0)), 0);
+
+          const totalFeeRef = Math.min(Number(fee.amount_paise || 0), Number(fee.refunded_paise || 0) + refundAmt);
+          const feeRefStatus = netPaid === 0 && payRefStatus === "full" ? "full" : "partial";
+          feeStatus =
+            netPaid === 0 && payRefStatus === "full"
+              ? "refunded"
+              : netPaid > 0 && netPaid < Number(fee.amount_paise || 0)
+                ? "partially_paid"
+                : netPaid >= Number(fee.amount_paise || 0)
+                  ? "paid"
+                  : fee.status;
+
+          fee.paid_paise = netPaid;
+          fee.refunded_paise = totalFeeRef;
+          fee.refund_status = feeRefStatus;
+          fee.status = feeStatus;
+        }
+
+        return {
+          data: {
+            ok: true,
+            refund_status: "processed",
+            already_processed: false,
+            refund_amount_paise: refundAmt,
+            student_uid: pay.student_uid,
+            title: pay.title,
+            paid_paise: netPaid,
+            fee_status: feeStatus
+          },
+          error: null
+        };
+      });
+    }
+
+    return {data: null, error: {code: "42883", message: `Unknown RPC: ${fnName}`}};
+  }
+
   return {
     tables,
+    rpc,
     from(tableName) {
       return buildQuery(tableName);
     },

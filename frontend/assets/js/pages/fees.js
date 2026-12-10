@@ -8,6 +8,7 @@ import {
   moneyInr,
   openModal,
   pageGuide,
+  renderBar,
   renderSegmentedTabs,
   renderTable,
   selectField,
@@ -22,7 +23,8 @@ const uiState = {
   remTypeFilter: "all",
   fromDate: "",
   toDate: "",
-  paymentNotice: null // { kind: "ok" | "bad" | "info", text: string }
+  paymentNotice: null, // { kind: "ok" | "bad" | "info", text: string }
+  feesCache: []
 };
 
 let paymentInFlight = false;
@@ -47,7 +49,132 @@ export function getPaymentNoticeHtml() {
   );
 }
 
-export async function openRazorpayForFee(feeId, profile, onPaid, btn = null) {
+export function getFeeBalance(fee) {
+  const totalPaise = Number(fee?.amountPaise || 0);
+  const rawPaid = Number(fee?.paidPaise || 0);
+  const paidPaise = fee?.status === "paid" ? totalPaise : Math.min(totalPaise, Math.max(0, rawPaid));
+  const remainingPaise = fee?.status === "paid" || fee?.status === "refunded" ? 0 : Math.max(0, totalPaise - paidPaise);
+  const pct = totalPaise > 0 ? Math.round((paidPaise / totalPaise) * 100) : 0;
+  return {totalPaise, paidPaise, remainingPaise, pct};
+}
+
+export async function openPaymentAmountDialog(fee, profile, onPaid, preferredMethod = "checkout", btn = null) {
+  if (paymentInFlight) {
+    toast("A payment session is already open.", "info");
+    return;
+  }
+  if (!fee || !fee.id) {
+    toast("Fee record could not be loaded.", "bad");
+    return;
+  }
+  const bal = getFeeBalance(fee);
+  if (bal.remainingPaise < 100) {
+    toast("No remaining balance is due on this fee record.", "info");
+    return;
+  }
+
+  const maxRupees = Math.floor(bal.remainingPaise / 100);
+  let chosenMethod = preferredMethod === "qr" ? "qr" : "checkout";
+  let pendingLaunch = null;
+
+  openModal({
+    title: `Pay fee — ${fee.title || "Tuition Fee"}`,
+    submitLabel: chosenMethod === "qr" ? "Generate UPI QR" : "Continue to Razorpay",
+    successMessage: "",
+    html: `
+      <div class="p-3 border rounded mb-3" style="background:var(--bg)">
+        <div class="row g-2 text-center small mb-2">
+          <div class="col-4">
+            <div class="text-muted">Total Fee</div>
+            <strong>${esc(moneyInr({amountPaise: bal.totalPaise}))}</strong>
+          </div>
+          <div class="col-4">
+            <div class="text-muted">Previously Paid</div>
+            <strong class="text-success">${esc(moneyInr({amountPaise: bal.paidPaise}))}</strong>
+          </div>
+          <div class="col-4">
+            <div class="text-muted">Remaining</div>
+            <strong class="text-danger">${esc(moneyInr({amountPaise: bal.remainingPaise}))}</strong>
+          </div>
+        </div>
+        ${renderBar(bal.pct)}
+      </div>
+
+      <label class="form-label" for="pay-rupees">Enter Payment Amount (INR)</label>
+      <div class="input-group mb-2">
+        <span class="input-group-text">Rs</span>
+        <input id="pay-rupees" name="amountRupees" type="number" class="form-control" min="1" max="${maxRupees}" step="1" value="${maxRupees}" required>
+      </div>
+      <div class="small text-muted mb-3">Minimum Rs 1 · Maximum Rs ${maxRupees.toLocaleString("en-IN")} (current outstanding balance)</div>
+
+      <div class="d-flex flex-wrap gap-2 mb-3">
+        ${[25, 50, 75, 100]
+          .map((pct) => `<button type="button" class="btn btn-outline-dark btn-sm tx-pct-btn" data-pct="${pct}">${pct}%</button>`)
+          .join("")}
+      </div>
+
+      <div class="mb-2">
+        <span class="form-label d-block">Payment method</span>
+        <div class="btn-group w-100" role="group" aria-label="Payment method">
+          <input type="radio" class="btn-check pay-method-radio" name="payMethod" id="pm-checkout" value="checkout" ${chosenMethod === "checkout" ? "checked" : ""}>
+          <label class="btn btn-outline-dark btn-sm" for="pm-checkout">Razorpay Checkout (Card / UPI / Netbanking)</label>
+          <input type="radio" class="btn-check pay-method-radio" name="payMethod" id="pm-qr" value="qr" ${chosenMethod === "qr" ? "checked" : ""}>
+          <label class="btn btn-outline-dark btn-sm" for="pm-qr">Scan UPI QR</label>
+        </div>
+      </div>
+    `,
+    onSubmit: async (data) => {
+      const rawRupees = Number(data.amountRupees);
+      if (!Number.isInteger(rawRupees) || rawRupees < 1) {
+        throw new Error("Enter a whole rupee amount of at least Rs 1.");
+      }
+      if (rawRupees > maxRupees) {
+        throw new Error(`Amount cannot exceed remaining balance of Rs ${maxRupees.toLocaleString("en-IN")}.`);
+      }
+      const amountPaise = rawRupees * 100;
+      pendingLaunch = {method: chosenMethod, amountPaise};
+    }
+  });
+
+  document.querySelectorAll(".tx-pct-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      const pct = Number(b.dataset.pct);
+      const val = Math.max(1, Math.min(maxRupees, Math.round((maxRupees * pct) / 100)));
+      const inp = el("pay-rupees");
+      if (inp) {
+        inp.value = String(val);
+        inp.focus();
+      }
+    });
+  });
+
+  document.querySelectorAll(".pay-method-radio").forEach((r) => {
+    r.addEventListener("change", (e) => {
+      chosenMethod = e.target.value;
+      const saveBtn = el("ms");
+      if (saveBtn) {
+        saveBtn.textContent = chosenMethod === "qr" ? "Generate UPI QR" : "Continue to Razorpay";
+      }
+    });
+  });
+
+  el("m")?.addEventListener(
+    "hidden.bs.modal",
+    async () => {
+      if (!pendingLaunch) return;
+      const {method, amountPaise} = pendingLaunch;
+      pendingLaunch = null;
+      if (method === "qr") {
+        await openRazorpayQrForFee(fee.id, profile, onPaid, btn, amountPaise);
+      } else {
+        await openRazorpayForFee(fee.id, profile, onPaid, btn, amountPaise);
+      }
+    },
+    {once: true}
+  );
+}
+
+export async function openRazorpayForFee(feeId, profile, onPaid, btn = null, amountPaise = null) {
   if (paymentInFlight) {
     toast("A payment checkout is already in progress.", "info");
     return;
@@ -68,7 +195,10 @@ export async function openRazorpayForFee(feeId, profile, onPaid, btn = null) {
   }
 
   try {
-    const order = await callFn("createPaymentOrder", {feeId});
+    const order = await callFn("createPaymentOrder", {
+      feeId,
+      ...(Number.isInteger(amountPaise) ? {amountPaise} : {})
+    });
     if (typeof window.Razorpay !== "function") {
       throw new Error("Razorpay Checkout script failed to load. Check your connection.");
     }
@@ -78,7 +208,7 @@ export async function openRazorpayForFee(feeId, profile, onPaid, btn = null) {
       amount: order.amountPaise,
       currency: order.currency || "INR",
       name: "Tution X",
-      description: order.feeTitle,
+      description: `${order.feeTitle} (${moneyInr({amountPaise: order.amountPaise})})`,
       order_id: order.orderId,
       prefill: {
         name: profile?.name || "",
@@ -97,9 +227,10 @@ export async function openRazorpayForFee(feeId, profile, onPaid, btn = null) {
             razorpayPaymentId: resp.razorpay_payment_id,
             razorpaySignature: resp.razorpay_signature
           });
+          const remTxt = ver.remainingPaise > 0 ? ` Remaining balance: ${moneyInr({amountPaise: ver.remainingPaise})}.` : " Paid in full.";
           uiState.paymentNotice = {
             kind: "ok",
-            text: `Payment verified! Receipt ${ver.receiptNumber || ""} · Transaction ID ${ver.paymentId || resp.razorpay_payment_id}.`
+            text: `Payment verified (${moneyInr({amountPaise: ver.amountPaise || order.amountPaise})})! Receipt ${ver.receiptNumber || ""} · Transaction ID ${ver.paymentId || resp.razorpay_payment_id}.${remTxt}`
           };
           toast("Payment verified and receipt generated.", "ok");
           paymentInFlight = false;
@@ -136,7 +267,7 @@ export async function openRazorpayForFee(feeId, profile, onPaid, btn = null) {
   }
 }
 
-export async function openRazorpayQrForFee(feeId, profile, onPaid, btn = null) {
+export async function openRazorpayQrForFee(feeId, profile, onPaid, btn = null, amountPaise = null) {
   if (paymentInFlight) {
     toast("A payment session is already open.", "info");
     return;
@@ -167,7 +298,10 @@ export async function openRazorpayQrForFee(feeId, profile, onPaid, btn = null) {
   }
 
   try {
-    const qrData = await callFn("createPaymentQr", {feeId});
+    const qrData = await callFn("createPaymentQr", {
+      feeId,
+      ...(Number.isInteger(amountPaise) ? {amountPaise} : {})
+    });
     const modalEl = el("m");
     const hideModal = () => {
       cleanup();
@@ -207,7 +341,8 @@ export async function openRazorpayQrForFee(feeId, profile, onPaid, btn = null) {
             <img id="qr-img" src="${esc(qrData.imageUrl)}" alt="Razorpay UPI QR code for ${esc(qrData.feeTitle)}" width="248" height="248" style="max-width:100%;height:auto;display:block">
           </div>
           <div class="mb-2">
-            <strong class="fs-5">${esc(moneyInr(qrData))}</strong>
+            <div class="small text-muted">Amount to pay</div>
+            <strong class="fs-4">${esc(moneyInr(qrData))}</strong>
             <div class="small text-muted">${esc(qrData.studentName)} · Fee Ref: <code>${esc(feeId)}</code> · QR: <code>${esc(qrData.qrId)}</code></div>
           </div>
           ${testModeNote}
@@ -220,10 +355,11 @@ export async function openRazorpayQrForFee(feeId, profile, onPaid, btn = null) {
       `,
       onSubmit: async () => {
         const res = await callFn("checkPaymentQrStatus", {feeId, qrId: qrData.qrId});
-        if (res.status === "paid") {
+        if (res.status === "paid" || res.status === "partially_paid") {
+          const remTxt = res.remainingPaise > 0 ? ` Remaining balance: ${moneyInr({amountPaise: res.remainingPaise})}.` : " Paid in full.";
           uiState.paymentNotice = {
             kind: "ok",
-            text: `UPI QR payment verified! Receipt ${res.receiptNumber || ""} · Transaction ID ${res.paymentId || ""}.`
+            text: `UPI QR payment verified (${moneyInr({amountPaise: res.amountPaise || qrData.amountPaise})})! Receipt ${res.receiptNumber || ""} · Transaction ID ${res.paymentId || ""}.${remTxt}`
           };
           toast("Payment verified and receipt generated.", "ok");
           cleanup();
@@ -259,10 +395,11 @@ export async function openRazorpayQrForFee(feeId, profile, onPaid, btn = null) {
     pollTimer = setInterval(async () => {
       try {
         const res = await callFn("checkPaymentQrStatus", {feeId, qrId: qrData.qrId});
-        if (res.status === "paid") {
+        if (res.status === "paid" || res.status === "partially_paid") {
+          const remTxt = res.remainingPaise > 0 ? ` Remaining balance: ${moneyInr({amountPaise: res.remainingPaise})}.` : " Paid in full.";
           uiState.paymentNotice = {
             kind: "ok",
-            text: `UPI QR payment verified! Receipt ${res.receiptNumber || ""} · Transaction ID ${res.paymentId || ""}.`
+            text: `UPI QR payment verified (${moneyInr({amountPaise: res.amountPaise || qrData.amountPaise})})! Receipt ${res.receiptNumber || ""} · Transaction ID ${res.paymentId || ""}.${remTxt}`
           };
           toast("Payment verified and receipt generated.", "ok");
           hideModal();
@@ -273,14 +410,32 @@ export async function openRazorpayQrForFee(feeId, profile, onPaid, btn = null) {
       }
     }, 5000);
 
-    el("qr-regen-btn")?.addEventListener("click", async () => {
+    el("qr-regen-btn")?.addEventListener("click", () => {
+      let relaunched = false;
+      modalEl?.addEventListener(
+        "hidden.bs.modal",
+        async () => {
+          if (relaunched) return;
+          relaunched = true;
+          await openRazorpayQrForFee(feeId, profile, onPaid, btn, qrData.amountPaise);
+        },
+        {once: true}
+      );
       hideModal();
-      await openRazorpayQrForFee(feeId, profile, onPaid, btn);
     });
 
-    el("qr-fallback-btn")?.addEventListener("click", async () => {
+    el("qr-fallback-btn")?.addEventListener("click", () => {
+      let switched = false;
+      modalEl?.addEventListener(
+        "hidden.bs.modal",
+        async () => {
+          if (switched) return;
+          switched = true;
+          await openRazorpayForFee(feeId, profile, onPaid, btn, qrData.amountPaise);
+        },
+        {once: true}
+      );
       hideModal();
-      await openRazorpayForFee(feeId, profile, onPaid, btn);
     });
   } catch (err) {
     uiState.paymentNotice = {kind: "bad", text: err?.message || "Could not create UPI QR payment."};
@@ -290,7 +445,7 @@ export async function openRazorpayQrForFee(feeId, profile, onPaid, btn = null) {
 }
 
 export const feesPage = {
-  async render({ role, user }) {
+  async render({role, user}) {
     const isTeacher = role === "teacher";
 
     const [fees, payments, reminders] = await Promise.all([
@@ -305,27 +460,32 @@ export const feesPage = {
         : fetchRows("fee_reminders", (q) => q.eq("student_uid", user.id).order("sent_at", {ascending: false}).limit(50))
     ]);
 
+    uiState.feesCache = fees;
+
     const totalPaise = fees.reduce((s, f) => s + Number(f.amountPaise || 0), 0);
-    const paidPaise = fees.filter((f) => f.status === "paid").reduce((s, f) => s + Number(f.amountPaise || 0), 0);
-    const duePaise = totalPaise - paidPaise;
-    const overdueCount = fees.filter((f) => f.status === "overdue" || (f.status === "pending" && f.dueDate < todayIso())).length;
+    const paidPaise = fees.reduce((s, f) => s + getFeeBalance(f).paidPaise, 0);
+    const duePaise = Math.max(0, totalPaise - paidPaise);
+    const overdueCount = fees.filter((f) => {
+      const bal = getFeeBalance(f);
+      return bal.remainingPaise > 0 && (f.status === "overdue" || f.dueDate < todayIso());
+    }).length;
 
     const statsHtml = isTeacher
       ? `
         <div class="row g-3 mb-3">
-          ${statCard(moneyInr({ amountPaise: totalPaise }), "Total billed")}
-          ${statCard(moneyInr({ amountPaise: paidPaise }), "Collected")}
-          ${statCard(moneyInr({ amountPaise: duePaise }), "Outstanding")}
+          ${statCard(moneyInr({amountPaise: totalPaise}), "Total billed")}
+          ${statCard(moneyInr({amountPaise: paidPaise}), "Collected")}
+          ${statCard(moneyInr({amountPaise: duePaise}), "Outstanding")}
           ${statCard(overdueCount, "Overdue records")}
         </div>
       `
       : `
         ${pageGuide("Fees & Payments", "View total fees, paid amount, remaining dues, payment history, and receipts.")}
         <div class="row g-3 mb-3">
-          ${statCard(moneyInr({ amountPaise: totalPaise }), "Total fees")}
-          ${statCard(moneyInr({ amountPaise: paidPaise }), "Amount paid")}
-          ${statCard(moneyInr({ amountPaise: duePaise }), "Remaining amount")}
-          ${statCard(duePaise === 0 ? "All paid" : (overdueCount ? `${overdueCount} overdue` : "Pending"), "Fee status")}
+          ${statCard(moneyInr({amountPaise: totalPaise}), "Total fees")}
+          ${statCard(moneyInr({amountPaise: paidPaise}), "Amount paid")}
+          ${statCard(moneyInr({amountPaise: duePaise}), "Remaining amount")}
+          ${statCard(duePaise === 0 ? "All paid" : overdueCount ? `${overdueCount} overdue` : "Pending", "Fee status")}
         </div>
       `;
 
@@ -335,23 +495,45 @@ export const feesPage = {
         uiState.statusFilter === "all"
           ? fees
           : fees.filter((f) => {
-              const effStatus = f.status === "pending" && f.dueDate < todayIso() ? "overdue" : f.status;
+              const bal = getFeeBalance(f);
+              const isOverdue = bal.remainingPaise > 0 && (f.status === "overdue" || f.dueDate < todayIso());
+              const effStatus =
+                f.status === "paid" || bal.remainingPaise === 0
+                  ? "paid"
+                  : isOverdue
+                    ? "overdue"
+                    : bal.paidPaise > 0
+                      ? "partially_paid"
+                      : "pending";
               return effStatus === uiState.statusFilter;
             });
 
       const rowsHtml = visibleFees
         .map((f) => {
-          const isOverdue = f.status === "overdue" || (f.status === "pending" && f.dueDate < todayIso());
-          const pillClass = f.status === "paid" ? "ok" : f.status === "refunded" ? "warn" : isOverdue ? "bad" : "warn";
-          const statusLabel = f.status === "paid" ? "paid" : f.status === "refunded" ? "refunded" : isOverdue ? "overdue" : "pending";
+          const bal = getFeeBalance(f);
+          const isPaid = f.status === "paid" || bal.remainingPaise === 0;
+          const isPartial = !isPaid && f.status !== "refunded" && bal.paidPaise > 0;
+          const isOverdue = !isPaid && f.status !== "refunded" && (f.status === "overdue" || f.dueDate < todayIso());
+          const pillClass = isPaid ? "ok" : f.status === "refunded" ? "warn" : isOverdue ? "bad" : "warn";
+          const statusLabel = isPaid
+            ? "paid"
+            : f.status === "refunded"
+              ? "refunded"
+              : isPartial
+                ? isOverdue
+                  ? "partial · overdue"
+                  : "partially paid"
+                : isOverdue
+                  ? "overdue"
+                  : "pending";
 
           const actionCell =
-            f.status === "paid"
+            isPaid
               ? `<a class="btn btn-outline-dark btn-sm" target="_blank" rel="noopener" href="receipt.html?feeId=${encodeURIComponent(f.id)}">Receipt</a>`
               : f.status === "refunded"
                 ? `<span class="small text-muted">Refunded</span>`
                 : isTeacher
-                  ? `<button type="button" class="btn btn-outline-dark btn-sm btn-offline-pay" data-id="${esc(f.id)}" data-title="${esc(f.title)}" data-amt="${esc(moneyInr(f))}">Record offline</button>`
+                  ? `<button type="button" class="btn btn-outline-dark btn-sm btn-offline-pay" data-id="${esc(f.id)}" data-title="${esc(f.title)}" data-rem="${esc(bal.remainingPaise)}">Record offline</button>`
                   : `<button type="button" class="btn btn-mark btn-sm me-1 btn-pay-online" data-id="${esc(f.id)}">Pay online</button><button type="button" class="btn btn-outline-dark btn-sm btn-pay-qr" data-id="${esc(f.id)}">Scan UPI QR</button>`;
 
           return (
@@ -359,7 +541,7 @@ export const feesPage = {
             `${isTeacher ? `<td><strong>${esc(f.studentName || f.studentUid)}</strong><div class="small text-muted">Class ${esc(f.classId || "—")}</div></td>` : ""}` +
             `<td>${esc(f.title)}</td>` +
             `<td>${esc(f.dueDate)}</td>` +
-            `<td>${esc(moneyInr(f))}</td>` +
+            `<td style="min-width:150px"><strong>${esc(moneyInr({amountPaise: bal.remainingPaise}))}</strong> left<div class="small text-muted">Paid ${esc(moneyInr({amountPaise: bal.paidPaise}))} / ${esc(moneyInr({amountPaise: bal.totalPaise}))}</div>${renderBar(bal.pct)}</td>` +
             `<td><span class="pill ${pillClass}">${esc(statusLabel)}</span></td>` +
             `<td>${actionCell}</td>` +
             `</tr>`
@@ -368,14 +550,15 @@ export const feesPage = {
         .join("");
 
       const headers = isTeacher
-        ? ["Student", "Description", "Due date", "Amount", "Status", "Action"]
-        : ["Description", "Due date", "Amount", "Status", "Action"];
+        ? ["Student", "Description", "Due date", "Balance", "Status", "Action"]
+        : ["Description", "Due date", "Balance", "Status", "Action"];
 
       bodyHtml = `
         <div class="tx-toolbar">
-          <select id="fee-status-filter" class="form-select" style="max-width:170px" aria-label="Filter fee status">
+          <select id="fee-status-filter" class="form-select" style="max-width:190px" aria-label="Filter fee status">
             <option value="all"${uiState.statusFilter === "all" ? " selected" : ""}>All statuses</option>
             <option value="pending"${uiState.statusFilter === "pending" ? " selected" : ""}>Pending</option>
+            <option value="partially_paid"${uiState.statusFilter === "partially_paid" ? " selected" : ""}>Partially paid</option>
             <option value="overdue"${uiState.statusFilter === "overdue" ? " selected" : ""}>Overdue</option>
             <option value="paid"${uiState.statusFilter === "paid" ? " selected" : ""}>Paid</option>
           </select>
@@ -390,7 +573,7 @@ export const feesPage = {
           }
         </div>
         ${renderTable(headers, rowsHtml, "No fee records found.")}
-        <p class="small text-muted mt-2">Online payments use Razorpay Test Mode when Razorpay keys are configured on the server; offline payments can be recorded by teachers.</p>
+        <p class="small text-muted mt-2">Students and parents can pay any amount from Rs 1 up to the remaining balance. Verified payments update remaining dues automatically.</p>
       `;
     } else if (uiState.tab === "payments") {
       const filteredPays = payments.filter((p) => {
@@ -410,7 +593,7 @@ export const feesPage = {
             `<td>${esc(moneyInr(p))}</td>` +
             `<td>${esc(p.method || "razorpay")}</td>` +
             `<td>${esc(p.paidDate || fmtDate(p.paidAt))}</td>` +
-            `<td><a class="btn btn-outline-dark btn-sm" target="_blank" rel="noopener" href="receipt.html?feeId=${encodeURIComponent(p.feeId)}">Receipt</a></td>` +
+            `<td><a class="btn btn-outline-dark btn-sm" target="_blank" rel="noopener" href="receipt.html?paymentId=${encodeURIComponent(p.id)}&feeId=${encodeURIComponent(p.feeId)}">Receipt</a></td>` +
             `</tr>`
         )
         .join("");
@@ -475,9 +658,9 @@ export const feesPage = {
       <div class="mb-3">
         ${renderSegmentedTabs(
           [
-            { id: "records", label: "Fee records" },
-            { id: "payments", label: "Payment history" },
-            { id: "reminders", label: "Reminders log" }
+            {id: "records", label: "Fee records"},
+            {id: "payments", label: "Payment history"},
+            {id: "reminders", label: "Reminders log"}
           ],
           uiState.tab,
           "fee-tab"
@@ -487,7 +670,7 @@ export const feesPage = {
     `;
   },
 
-  wire({ role, profile }, navigate) {
+  wire({role, profile}, navigate) {
     el("dismiss-pay-notice")?.addEventListener("click", async () => {
       clearPaymentNotice();
       await navigate();
@@ -527,7 +710,7 @@ export const feesPage = {
           value: s.id,
           label: `${s.name} (Class ${s.classId})`
         }));
-        const classOpts = Array.from({ length: 10 }, (_, i) => ({
+        const classOpts = Array.from({length: 10}, (_, i) => ({
           value: i + 1,
           label: `Class ${i + 1}`
         }));
@@ -537,7 +720,7 @@ export const feesPage = {
           submitLabel: "Create fees",
           successMessage: "Fee record(s) created.",
           html:
-            selectField("mode", "Assign to", [{ value: "student", label: "Single student" }, { value: "class", label: "Entire class" }], "student") +
+            selectField("mode", "Assign to", [{value: "student", label: "Single student"}, {value: "class", label: "Entire class"}], "student") +
             `<div id="fee-stu-wrap">${stuOpts.length ? selectField("studentUid", "Student", stuOpts) : '<p class="small text-danger">No active students found.</p>'}</div>` +
             `<div id="fee-cls-wrap" hidden>${selectField("classId", "Class", classOpts, 5, false)}</div>` +
             field("title", "Fee description", "text", 'maxlength="120" placeholder="January Tuition Fee"') +
@@ -565,23 +748,30 @@ export const feesPage = {
 
       document.querySelectorAll(".btn-offline-pay").forEach((btn) => {
         btn.addEventListener("click", () => {
+          const maxRupees = Math.max(1, Math.floor(Number(btn.dataset.rem || 0) / 100));
           openModal({
             title: `Record offline payment — ${btn.dataset.title}`,
-            submitLabel: "Mark as paid",
+            submitLabel: "Save payment",
             successMessage: "Offline payment recorded.",
             html:
-              `<p class="small text-muted">Amount: <strong>${esc(btn.dataset.amt)}</strong></p>` +
+              `<p class="small text-muted">Remaining balance: <strong>${esc(moneyInr({amountPaise: Number(btn.dataset.rem || 0)}))}</strong></p>` +
+              field("amountRupees", "Amount received (INR)", "number", `min="1" max="${maxRupees}" step="1"`, String(maxRupees)) +
               selectField("method", "Payment method", [
-                { value: "cash", label: "Cash" },
-                { value: "upi", label: "UPI" },
-                { value: "bank_transfer", label: "Bank transfer" },
-                { value: "cheque", label: "Cheque" }
+                {value: "cash", label: "Cash"},
+                {value: "upi", label: "UPI"},
+                {value: "bank_transfer", label: "Bank transfer"},
+                {value: "cheque", label: "Cheque"}
               ], "cash") +
               field("reference", "Reference / Transaction ID (optional)", "text", 'maxlength="80"', "", false) +
               field("paidDate", "Payment date", "date", "", todayIso()),
             onSubmit: async (data) => {
+              const rupees = Number(data.amountRupees);
+              if (!Number.isInteger(rupees) || rupees < 1 || rupees > maxRupees) {
+                throw new Error(`Enter a whole amount between Rs 1 and Rs ${maxRupees.toLocaleString("en-IN")}.`);
+              }
               await callFn("recordOfflinePayment", {
                 feeId: btn.dataset.id,
+                amountPaise: rupees * 100,
                 method: data.method,
                 reference: data.reference,
                 paidDate: data.paidDate
@@ -618,7 +808,7 @@ export const feesPage = {
         }
         downloadCsv(
           `tutionx_fees_${todayIso()}.csv`,
-          ["Student", "Description", "Due date", "Amount", "Status"],
+          ["Student", "Description", "Due date", "Balance", "Status"],
           rows
         );
       });
@@ -642,16 +832,16 @@ export const feesPage = {
       return;
     }
 
-    // Razorpay online payment flow
+    const feeMap = new Map(uiState.feesCache.map((f) => [f.id, f]));
     document.querySelectorAll(".btn-pay-online").forEach((btn) => {
       btn.addEventListener("click", () => {
-        openRazorpayForFee(btn.dataset.id, profile, navigate, btn);
+        openPaymentAmountDialog(feeMap.get(btn.dataset.id), profile, navigate, "checkout", btn);
       });
     });
 
     document.querySelectorAll(".btn-pay-qr").forEach((btn) => {
       btn.addEventListener("click", () => {
-        openRazorpayQrForFee(btn.dataset.id, profile, navigate, btn);
+        openPaymentAmountDialog(feeMap.get(btn.dataset.id), profile, navigate, "qr", btn);
       });
     });
   }

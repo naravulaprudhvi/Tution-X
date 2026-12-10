@@ -50,12 +50,13 @@ export const homePage = {
 
       todaySlots.sort((a, b) => String(a.startTime).localeCompare(String(b.startTime)));
 
-      const collectedPaise = allFees
-        .filter((f) => f.status === "paid")
-        .reduce((s, f) => s + Number(f.amountPaise || 0), 0);
+      const collectedPaise = allFees.reduce(
+        (s, f) => s + (f.status === "paid" ? Number(f.amountPaise || 0) : Number(f.paidPaise || 0)),
+        0
+      );
       const outstandingPaise = allFees
-        .filter((f) => f.status !== "paid")
-        .reduce((s, f) => s + Number(f.amountPaise || 0), 0);
+        .filter((f) => f.status !== "paid" && f.status !== "refunded")
+        .reduce((s, f) => s + Math.max(0, Number(f.amountPaise || 0) - Number(f.paidPaise || 0)), 0);
 
       const liveUpcoming = upcomingLive.filter((l) => l.status !== "ended");
       const openQuizzes = quizzes.filter((q) => q.published).length;
