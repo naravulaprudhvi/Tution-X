@@ -87,7 +87,7 @@ require.cache[supaAdminPath] = {
 };
 
 const {handleRequest} = require("../../backend/server/app");
-const vercelCatchAll = require("../../api/[...path]");
+const vercelIndex = require("../../api/index");
 const vercelWebhook = require("../../api/webhooks/razorpay");
 
 let server;
@@ -115,9 +115,53 @@ async function postRpc(fnName, data, token = "") {
   return {status: resp.status, json: await resp.json()};
 }
 
-test("Vercel handlers disable bodyParser to preserve raw Razorpay webhook signatures", () => {
-  assert.equal(vercelCatchAll.config?.api?.bodyParser, false);
+test("Vercel handlers disable bodyParser and handle all rewritten routes + direct webhook entrypoint", async () => {
+  assert.equal(vercelIndex.config?.api?.bodyParser, false);
   assert.equal(vercelWebhook.config?.api?.bodyParser, false);
+
+  const h = await fetch(`${baseUrl}/api/index?__tx_path=health`);
+  assert.equal(h.status, 200);
+  assert.equal((await h.json()).ok, true);
+
+  const pub = await fetch(`${baseUrl}/api/index?__tx_path=public-config`);
+  assert.equal(pub.status, 200);
+  const pubJson = await pub.json();
+  assert.equal(pubJson.supabaseUrl, "https://example.supabase.co");
+
+  const rwUnauth = await fetch(`${baseUrl}/api/index?__tx_path=rpc/createPaymentOrder`, {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({data: {feeId: "fee_s1_pending"}})
+  });
+  assert.equal(rwUnauth.status, 401);
+
+  const cronUnauth = await fetch(`${baseUrl}/api/index?__tx_path=cron/fee-reminders`, {method: "POST"});
+  assert.equal(cronUnauth.status, 401);
+
+  // Also execute the exported Vercel handlers directly over real HTTP streams
+  const indexSrv = http.createServer((req, res) => vercelIndex(req, res));
+  const whSrv = http.createServer((req, res) => vercelWebhook(req, res));
+  await new Promise((r) => indexSrv.listen(0, "127.0.0.1", r));
+  await new Promise((r) => whSrv.listen(0, "127.0.0.1", r));
+  try {
+    const idxPort = indexSrv.address().port;
+    const whPort = whSrv.address().port;
+
+    const r1 = await fetch(`http://127.0.0.1:${idxPort}/api/index?__tx_path=health`);
+    assert.equal(r1.status, 200);
+    assert.equal((await r1.json()).ok, true);
+
+    const whBody = JSON.stringify({event: "payment.failed", payload: {payment: {entity: {id: "pay_x", order_id: "order_fail_case"}}}});
+    const badWh = await fetch(`http://127.0.0.1:${whPort}/api/webhooks/razorpay`, {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-Razorpay-Signature": "bad"},
+      body: whBody
+    });
+    assert.equal(badWh.status, 400);
+  } finally {
+    await new Promise((r) => indexSrv.close(r));
+    await new Promise((r) => whSrv.close(r));
+  }
 });
 
 test("createPaymentOrder validates auth, ownership, and DB amount (ignores browser amount)", async () => {

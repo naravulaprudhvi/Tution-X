@@ -2,6 +2,24 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "",
   "outputDirectory": "frontend",
+  "rewrites": [
+    {
+      "source": "/api/health",
+      "destination": "/api/index?__tx_path=health"
+    },
+    {
+      "source": "/api/public-config",
+      "destination": "/api/index?__tx_path=public-config"
+    },
+    {
+      "source": "/api/rpc/:path*",
+      "destination": "/api/index?__tx_path=rpc/:path*"
+    },
+    {
+      "source": "/api/cron/:path*",
+      "destination": "/api/index?__tx_path=cron/:path*"
+    }
+  ],
   "headers": [
     {
       "source": "/OneSignalSDKWorker.js",

@@ -100,7 +100,11 @@ async function handleApiRequest(req, res) {
   }
 
   const url = new URL(req.url || "/", "http://127.0.0.1");
-  const pathname = url.pathname;
+  let pathname = url.pathname;
+  if (pathname === "/api/index" || pathname === "/api/index.js") {
+    const rewrittenPath = url.searchParams.get("__tx_path") || "";
+    pathname = `/api/${rewrittenPath.replace(/^\/+/, "")}`;
+  }
 
   if (pathname === "/api/health" || pathname === "/health") {
     sendJson(res, 200, {
