@@ -1,0 +1,16 @@
+backend/
+tests/
+scripts/
+documentation/
+node_modules/
+.firebase/
+.git/
+.env
+.env.*
+*.log
+firebase.json
+firestore.rules
+firestore.indexes.json
+storage.rules
+package.json
+package-lock.json

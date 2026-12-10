@@ -40,6 +40,15 @@ async function isAuthEmulatorReachable() {
 
 async function mapSignInError(err) {
   const code = err?.code || "";
+  if (code.startsWith("auth/api-key-not-valid") || code === "auth/invalid-api-key") {
+    return "Firebase web configuration is invalid for this environment. Update frontend/assets/js/firebase-config.js with your production Firebase config.";
+  }
+  if (code === "auth/unauthorized-domain") {
+    return "This domain is not authorized in Firebase Authentication. Add it under Authentication > Settings > Authorized domains.";
+  }
+  if (code === "auth/operation-not-allowed") {
+    return "Email/Password sign-in is not enabled in Firebase Authentication.";
+  }
   if (code === "auth/network-request-failed") {
     if (isLocalEmulator && !(await isAuthEmulatorReachable())) {
       return "Cannot reach the local Firebase Auth Emulator (127.0.0.1:9099). Start local services with \"npm run dev\" and try again.";
@@ -53,7 +62,9 @@ async function mapSignInError(err) {
     return "Your account has been disabled. Contact your teacher.";
   }
   if (code === "auth/invalid-email") {
-    return "Enter a valid email address or student username.";
+    return isLocalEmulator
+      ? "Enter a valid email address or student username."
+      : "Enter your full email address (e.g. name@example.com).";
   }
   if (code === "auth/user-not-found") {
     return "No account found for this email or username. Contact your teacher.";
@@ -116,6 +127,10 @@ el("login-form")?.addEventListener("submit", async (e) => {
 
   if (!resolvedEmail || !password) {
     setFeedback("Enter both email/username and password.");
+    return;
+  }
+  if (!isLocalEmulator && !resolvedEmail.includes("@")) {
+    setFeedback("Enter your full email address to sign in (e.g. name@example.com).");
     return;
   }
 
