@@ -380,8 +380,12 @@ async function verifyPayment(req, body) {
     if (rzpPay.order_id && rzpPay.order_id !== cleanOrderId) {
       throw new AppError(400, "failed-precondition", "Payment order mismatch detected.");
     }
-    if (!["captured", "authorized"].includes(String(rzpPay.status || "").toLowerCase())) {
-      throw new AppError(400, "failed-precondition", `Payment status is ${rzpPay.status || "incomplete"} and cannot be marked paid.`);
+    if (String(rzpPay.status || "").toLowerCase() !== "captured") {
+      throw new AppError(
+        400,
+        "failed-precondition",
+        `Payment status is ${rzpPay.status || "incomplete"}. Only captured payments can mark fees as paid.`
+      );
     }
     expectedAmountPaise = Number(rzpPay.amount);
     expectedCurrency = rzpPay.currency;

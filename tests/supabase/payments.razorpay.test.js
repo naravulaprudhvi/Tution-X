@@ -88,6 +88,9 @@ require.cache[supaAdminPath] = {
 
 const {handleRequest} = require("../../backend/server/app");
 const vercelIndex = require("../../api/index");
+const vercelHealth = require("../../api/health");
+const vercelPublicConfig = require("../../api/public-config");
+const vercelCron = require("../../api/cron/fee-reminders");
 const vercelWebhook = require("../../api/webhooks/razorpay");
 
 let server;
@@ -139,29 +142,42 @@ test("Vercel handlers disable bodyParser and handle all rewritten routes + direc
   assert.equal(cronUnauth.status, 401);
 
   // Also execute the exported Vercel handlers directly over real HTTP streams
-  const indexSrv = http.createServer((req, res) => vercelIndex(req, res));
-  const whSrv = http.createServer((req, res) => vercelWebhook(req, res));
-  await new Promise((r) => indexSrv.listen(0, "127.0.0.1", r));
-  await new Promise((r) => whSrv.listen(0, "127.0.0.1", r));
-  try {
-    const idxPort = indexSrv.address().port;
-    const whPort = whSrv.address().port;
+  const runHandler = async (handler, urlPath, init = {}) => {
+    const s = http.createServer((req, res) => handler(req, res));
+    await new Promise((r) => s.listen(0, "127.0.0.1", r));
+    try {
+      const p = s.address().port;
+      return await fetch(`http://127.0.0.1:${p}${urlPath}`, init);
+    } finally {
+      await new Promise((r) => s.close(r));
+    }
+  };
 
-    const r1 = await fetch(`http://127.0.0.1:${idxPort}/api/index?__tx_path=health`);
-    assert.equal(r1.status, 200);
-    assert.equal((await r1.json()).ok, true);
+  const rHealth = await runHandler(vercelHealth, "/api/health");
+  assert.equal(rHealth.status, 200);
+  assert.equal((await rHealth.json()).ok, true);
 
-    const whBody = JSON.stringify({event: "payment.failed", payload: {payment: {entity: {id: "pay_x", order_id: "order_fail_case"}}}});
-    const badWh = await fetch(`http://127.0.0.1:${whPort}/api/webhooks/razorpay`, {
-      method: "POST",
-      headers: {"Content-Type": "application/json", "X-Razorpay-Signature": "bad"},
-      body: whBody
-    });
-    assert.equal(badWh.status, 400);
-  } finally {
-    await new Promise((r) => indexSrv.close(r));
-    await new Promise((r) => whSrv.close(r));
-  }
+  const rCfg = await runHandler(vercelPublicConfig, "/api/public-config");
+  assert.equal(rCfg.status, 200);
+  assert.equal((await rCfg.json()).supabaseUrl, "https://example.supabase.co");
+
+  const rCron = await runHandler(vercelCron, "/api/cron/fee-reminders", {method: "POST"});
+  assert.equal(rCron.status, 401);
+
+  const rIdx = await runHandler(vercelIndex, "/api/index?__tx_path=rpc/createPaymentOrder", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({data: {feeId: "fee_s1_pending"}})
+  });
+  assert.equal(rIdx.status, 401);
+
+  const whBody = JSON.stringify({event: "payment.failed", payload: {payment: {entity: {id: "pay_x", order_id: "order_fail_case"}}}});
+  const badWh = await runHandler(vercelWebhook, "/api/webhooks/razorpay", {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-Razorpay-Signature": "bad"},
+    body: whBody
+  });
+  assert.equal(badWh.status, 400);
 });
 
 test("createPaymentOrder validates auth, ownership, and DB amount (ignores browser amount)", async () => {
@@ -219,13 +235,14 @@ test("verifyPayment verifies HMAC signature, fetches Razorpay payment status, pr
   assert.equal(badSig.status, 403);
 
   const origFetch = global.fetch;
+  let mockRzpStatus = "authorized";
   global.fetch = async (url, opts) => {
     if (String(url).startsWith("https://api.razorpay.com/v1/payments/")) {
       return {
         ok: true,
         status: 200,
         async json() {
-          return {id: payId, order_id: orderId, amount: 250000, currency: "INR", status: "captured"};
+          return {id: payId, order_id: orderId, amount: 250000, currency: "INR", status: mockRzpStatus};
         }
       };
     }
@@ -233,6 +250,16 @@ test("verifyPayment verifies HMAC signature, fetches Razorpay payment status, pr
   };
 
   try {
+    // Authorized (not yet captured) MUST be rejected and NEVER mark fee as paid
+    const authOnlyVer = await postRpc(
+      "verifyPayment",
+      {feeId: "fee_s1_pending", razorpayOrderId: orderId, razorpayPaymentId: payId, razorpaySignature: validSig},
+      "tok-s1"
+    );
+    assert.equal(authOnlyVer.status, 400);
+    assert.equal(mem.tables.get("fee_records").find((f) => f.id === "fee_s1_pending").status, "pending");
+
+    mockRzpStatus = "captured";
     const okVer = await postRpc(
       "verifyPayment",
       {feeId: "fee_s1_pending", razorpayOrderId: orderId, razorpayPaymentId: payId, razorpaySignature: validSig},
