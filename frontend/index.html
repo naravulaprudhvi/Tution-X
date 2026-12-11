@@ -15,34 +15,55 @@
   <link rel="modulepreload" href="assets/js/services/supabaseClient.js">
   <link rel="modulepreload" href="assets/js/services/supabaseConfig.js">
   <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/@supabase/supabase-js/+esm">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
   <link href="assets/css/app.css" rel="stylesheet">
 </head>
 <body class="signin-page">
-  <header class="signin-top"><a class="brand" href="index.html" aria-label="Tution X home">Tution<i>X</i></a><a href="contact.html">Contact the centre</a></header>
+  <header class="signin-top">
+    <a class="brand" href="index.html" aria-label="Tution X home"><i>X</i><span>Tution X</span></a>
+    <nav class="signin-top-links" aria-label="Public links">
+      <a href="features.html">Overview</a>
+      <a href="contact.html">Help</a>
+    </nav>
+  </header>
   <main class="signin-main">
-    <div class="signin-form">
-      <h1>Sign in</h1>
-      <p>Use the account your tuition centre gave you.</p>
-            <form id="login-form" novalidate>
-              <div class="mb-3">
-                <label class="form-label" for="em">Email or username</label>
-                <input id="em" type="text" class="form-control" autocomplete="username" placeholder="Enter your email or username" required>
-              </div>
-              <div class="mb-3">
-                <label class="form-label" for="pw">Password</label>
-                <input id="pw" type="password" class="form-control" autocomplete="current-password" required>
-              </div>
-              <div id="msg" class="text-danger small mb-2" role="alert" aria-live="polite"></div>
-              <button type="submit" class="btn btn-mark w-100" id="go">Sign in</button>
-              <button type="button" id="reset" class="btn btn-link w-100 mt-1 text-decoration-none small">Forgot password?</button>
-            </form>
-    </div>
+    <section class="signin-layout" aria-labelledby="signin-heading">
+      <div class="signin-intro">
+        <span class="signin-tag">Classes 1 to 10 &middot; Portal</span>
+        <h1 id="signin-heading">Enter your classroom workspace.</h1>
+        <p class="signin-lead">Join scheduled live lessons, hand in homework, take practice tests, and keep track of attendance and fees.</p>
+        <ul class="signin-list">
+          <li><strong>Students</strong> — Sign in with the email or username set up by your teacher.</li>
+          <li><strong>Parents</strong> — View attendance, progress, and fee receipts inside the student portal under <em>For Parents</em>.</li>
+          <li><strong>Teachers</strong> — Start live classes, record attendance, grade work, and collect fees from one desk.</li>
+        </ul>
+      </div>
+      <div class="signin-card">
+        <h2 class="h4 mb-1">Sign in</h2>
+        <p class="small text-muted mb-4">Use the account shared by your tuition centre.</p>
+        <form id="login-form" novalidate>
+          <div class="mb-3">
+            <label class="form-label" for="em">Email or username</label>
+            <input id="em" type="text" class="form-control" autocomplete="username" placeholder="name@example.com or student username" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="pw">Password</label>
+            <input id="pw" type="password" class="form-control" autocomplete="current-password" required>
+          </div>
+          <div id="msg" class="text-danger small mb-2" role="alert" aria-live="polite"></div>
+          <button type="submit" class="btn btn-mark w-100" id="go">Sign in</button>
+          <button type="button" id="reset" class="btn btn-link w-100 mt-1 text-decoration-none small">Forgot password?</button>
+        </form>
+        <p class="signin-footnote">No public sign-up. Contact your teacher if you need an account or password reset.</p>
+      </div>
+    </section>
   </main>
-  <footer class="signin-footer"><span>Tution X &middot; Classes 1&ndash;10</span>
-    <nav aria-label="About the centre"><a href="features.html">Features</a><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a></nav></footer>
+  <footer class="signin-footer">
+    <span>Tution X &middot; Classes 1&ndash;10</span>
+    <nav aria-label="Legal and support"><a href="features.html">Features</a><a href="contact.html">Contact</a><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a></nav>
+  </footer>
   <script type="module" src="assets/js/pages/login.js"></script>
 </body>
 </html>

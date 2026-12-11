@@ -23,12 +23,14 @@ function countdown(session, now) {
   return minutes > 0 && minutes <= 60 ? ` · In ${minutes} min` : "";
 }
 
-function taskRow(href, symbol, label, detail, urgent = false) {
+function workRow(href, meta, title, actionText, urgent = false) {
   return (
-    `<a class="home-task${urgent ? " is-urgent" : ""}" href="${href}">` +
-    `<span class="task-icon">${icon(symbol)}</span>` +
-    `<span class="task-body"><small>${esc(label)}</small><strong>${esc(detail)}</strong></span>` +
-    `${icon("chevron-right")}` +
+    `<a class="tx-ledger-row${urgent ? " is-urgent" : ""}" href="${href}">` +
+    `<span class="tx-ledger-main">` +
+    `<span class="tx-ledger-meta">${esc(meta)}</span>` +
+    `<strong class="tx-ledger-title">${esc(title)}</strong>` +
+    `</span>` +
+    `<span class="tx-ledger-cta">${esc(actionText)} ${icon("arrow-right")}</span>` +
     `</a>`
   );
 }
@@ -51,8 +53,19 @@ function writeHomeCache(uid, rows, slots) {
     if (typeof sessionStorage === "undefined" || !uid) return;
     sessionStorage.setItem(
       `tx_home_cache_${uid}`,
-      JSON.stringify({savedAt: Date.now(), rows: (rows || []).map(({id, status, title, classId, subjectName, scheduledAt, durationMinutes}) =>
-        ({id, status, title, classId, subjectName, scheduledAt, durationMinutes})), slots: slots || []})
+      JSON.stringify({
+        savedAt: Date.now(),
+        rows: (rows || []).map(({id, status, title, classId, subjectName, scheduledAt, durationMinutes}) => ({
+          id,
+          status,
+          title,
+          classId,
+          subjectName,
+          scheduledAt,
+          durationMinutes
+        })),
+        slots: slots || []
+      })
     );
   } catch {
     // ignore storage quota errors
@@ -71,37 +84,85 @@ async function teacherTimetable() {
 
   return (
     `<section class="home-group">` +
-    `<header><h2>Today's timetable</h2><a href="#timetable">Timetable ${icon("arrow-right")}</a></header>` +
+    `<header><h2>Today's schedule</h2><a href="#timetable">Edit timetable ${icon("arrow-right")}</a></header>` +
     (slots.length
       ? slots
           .map((slot) => {
             const st = String(slot.startTime || "").slice(0, 5);
             const et = String(slot.endTime || "").slice(0, 5);
-            const stateTag =
-              et && nowHm > et
-                ? '<span class="slot-tag is-done">Done</span>'
-                : st <= nowHm && (!et || nowHm <= et)
-                  ? '<span class="slot-tag is-now">Now</span>'
-                  : '<span class="slot-tag">Up next</span>';
+            const isDone = Boolean(et && nowHm > et);
+            const isNow = Boolean(st <= nowHm && (!et || nowHm <= et));
+            const stateTag = isDone
+              ? '<span class="slot-tag is-done">Done</span>'
+              : isNow
+                ? '<span class="slot-tag is-now">Now</span>'
+                : '<span class="slot-tag">Up next</span>';
             return (
-              `<div class="home-slot">` +
+              `<div class="home-slot${isNow ? " is-current" : ""}">` +
               `<strong class="slot-time">${esc(st)}</strong>` +
               `<span class="slot-info">${esc(slot.subjectName)} <small>Class ${esc(slot.classId)} &middot; Until ${esc(et)}${slot.room ? ` &middot; ${esc(slot.room)}` : ""}</small></span>` +
-              `${stateTag}` +
+              `<div class="slot-end">${stateTag}${!isDone ? `<a class="slot-act" href="#attendance">Attendance</a>` : ""}</div>` +
               `</div>`
             );
           })
           .join("")
-      : '<p class="home-muted">No lessons on today&#39;s timetable.</p>') +
+      : '<p class="home-muted">No lessons on today&#39;s timetable. <a href="#timetable">Open timetable</a></p>') +
     `</section>`
   );
 }
 
 async function teacherDetails() {
-  const reviews = await fetchCount("assignment_submissions", q => q.eq("status", "submitted"));
-  if (!reviews) return "";
-  return `<section class="home-group"><h2>Needs attention</h2>
-    ${taskRow("#assignments", "journal-check", "Homework to review", `${reviews} ${reviews === 1 ? "submission" : "submissions"} waiting`, true)}</section>`;
+  const errors = [];
+  const [reviews, activeStudents, dueFees] = await Promise.all([
+    settledFetch("reviews", fetchCount("assignment_submissions", (q) => q.eq("status", "submitted")), 0, errors),
+    settledFetch("students", fetchCount("profiles", (q) => q.eq("role", "student").eq("active", true)), 0, errors),
+    settledFetch("fees", fetchCount("fee_records", (q) => q.in("status", ["pending", "partially_paid", "overdue"])), 0, errors)
+  ]);
+
+  const triage = [];
+  if (reviews > 0) {
+    triage.push(
+      workRow(
+        "#assignments",
+        "Homework submissions",
+        `${reviews} ${reviews === 1 ? "submission" : "submissions"} waiting for marks`,
+        "Grade",
+        true
+      )
+    );
+  }
+  if (dueFees > 0) {
+    triage.push(
+      workRow(
+        "#fees",
+        "Fee collections",
+        `${dueFees} ${dueFees === 1 ? "student fee" : "student fees"} unpaid or partial`,
+        "Review"
+      )
+    );
+  }
+
+  return (
+    (triage.length
+      ? `<section class="home-group"><h2>Needs attention</h2>${triage.join("")}</section>`
+      : "") +
+    `<section class="home-group">` +
+    `<header><h2>Daily tools</h2><a href="#reports">Performance ${icon("arrow-right")}</a></header>` +
+    `<div class="tx-tool-grid" role="navigation" aria-label="Common teacher tasks">` +
+    `<a class="tx-tool-cell" href="#attendance">${icon("check2-square")}<span>Attendance</span></a>` +
+    `<a class="tx-tool-cell" href="#fees">${icon("credit-card")}<span>Collect fees</span></a>` +
+    `<a class="tx-tool-cell" href="#assignments">${icon("journal-plus")}<span>Homework</span></a>` +
+    `<a class="tx-tool-cell" href="#materials">${icon("folder2-open")}<span>Materials</span></a>` +
+    `<a class="tx-tool-cell" href="#students">${icon("people")}<span>Students</span></a>` +
+    `<a class="tx-tool-cell" href="#notices">${icon("megaphone")}<span>Notices</span></a>` +
+    `</div>` +
+    `</section>` +
+    `<div class="tx-quiet-summary" aria-label="Centre totals">` +
+    `<span><strong>${esc(activeStudents)}</strong> Active students</span>` +
+    `<span><strong>${esc(reviews)}</strong> To grade</span>` +
+    `<span><strong>${esc(dueFees)}</strong> Unpaid fees</span>` +
+    `</div>`
+  );
 }
 
 async function studentDetails({profile, user}) {
@@ -158,7 +219,7 @@ async function studentDetails({profile, user}) {
   const submitted = new Set(submissions.map((s) => s.assignmentId));
   const pendingHw = assignments
     .filter((a) => !submitted.has(a.id) && (!a.deadline || Date.parse(a.deadline) >= now || a.allowLateSubmission))
-    .slice(0, 2);
+    .slice(0, 3);
 
   const completed = new Set(attempts.filter((a) => a.status === "submitted" || a.submittedAt).map((a) => a.quizId));
   const openQuizzes = quizzes
@@ -168,20 +229,23 @@ async function studentDetails({profile, user}) {
   const work = [];
   if (!failed.has("submissions")) {
     for (const hw of pendingHw) {
-      const dueTxt = hw.deadline ? `Homework due ${fmtDate(hw.deadline)}` : "Homework";
-      work.push(taskRow("#assignments", "journal-text", dueTxt, hw.title, true));
+      const subj = hw.subjectName ? `${hw.subjectName} · ` : "";
+      const dueTxt = hw.deadline ? `${subj}Homework due ${fmtDate(hw.deadline)}` : `${subj}Homework`;
+      work.push(workRow("#assignments", dueTxt, hw.title, "Open", true));
     }
   }
   if (!failed.has("quiz_attempts")) {
     for (const qz of openQuizzes) {
-      work.push(taskRow("#quizzes", "pencil-square", `Available quiz · ${qz.durationMinutes || 15} min`, qz.title));
+      const subj = qz.subjectName ? `${qz.subjectName} · ` : "";
+      work.push(workRow("#quizzes", `${subj}Quiz · ${qz.durationMinutes || 15} min`, qz.title, "Start"));
     }
   }
 
-  return (
-    (work.length
-      ? `<section class="home-group"><h2>Your schoolwork</h2>${work.join("")}</section>`
-      : "") +
+  const workSection = work.length
+    ? `<section class="home-group"><header><h2>Do next</h2><a href="#assignments">All homework ${icon("arrow-right")}</a></header>${work.join("")}</section>`
+    : `<section class="home-group"><header><h2>Schoolwork</h2><a href="#assignments">Homework ${icon("arrow-right")}</a></header><p class="home-muted">No pending homework or quizzes due right now.</p></section>`;
+
+  const railSection =
     (allNotices.length
       ? `<section class="home-group"><h2>Teacher updates</h2>${allNotices
           .map(
@@ -190,7 +254,20 @@ async function studentDetails({profile, user}) {
           )
           .join("")}</section>`
       : "") +
-    (errors.length ? '<p class="small text-muted mt-2">Some updates could not load. <button type="button" class="btn btn-outline-dark btn-sm ms-1 home-retry">Try again</button></p>' : "")
+    `<section class="home-group">` +
+    `<h2>Study &amp; parent desk</h2>` +
+    `<div class="tx-index-list">` +
+    `<a href="#materials">${icon("book")}<span>Study notes &amp; recorded lessons</span>${icon("chevron-right")}</a>` +
+    `<a href="#quizzes">${icon("ui-checks")}<span>Practice quizzes &amp; results</span>${icon("chevron-right")}</a>` +
+    `<a href="#family">${icon("people")}<span>For Parents · Attendance &amp; fees</span>${icon("chevron-right")}</a>` +
+    `</div>` +
+    `</section>`;
+
+  return (
+    `<div class="home-columns">` +
+    `<div class="home-col-main">${workSection}${errors.length ? '<p class="small text-muted mt-2">Some updates could not load. <button type="button" class="btn btn-outline-dark btn-sm ms-1 home-retry">Try again</button></p>' : ""}</div>` +
+    `<div class="home-col-rail">${railSection}</div>` +
+    `</div>`
   );
 }
 
@@ -233,8 +310,8 @@ function classCard(session, teacher, now, stale = false) {
     action = `<a class="btn btn-mark tx-btn-video" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
     if (!live && !teacher) {
       helperNote = waiting
-        ? "Your teacher will let you in when class starts."
-        : "You can enter the room before class starts.";
+        ? "Your teacher has not marked this class live yet. Jitsi waits until the teacher joins as moderator."
+        : "Room opens up to 15 minutes early; Jitsi waits until your teacher starts as moderator.";
     }
   } else {
     action = '<a class="btn btn-mark tx-btn-cal" href="#timetable">View timetable</a>';
@@ -249,7 +326,7 @@ function classCard(session, teacher, now, stale = false) {
 
   return (
     `<section class="tx-class-card class-board ${statusClass}" aria-label="${esc(status)}">` +
-    `<div class="lesson-date" aria-hidden="true"><span>${monthFormat.format(start)}</span><strong>${new Date(start).getDate()}</strong></div>` +
+    `<div class="lesson-date" aria-hidden="true"><span>${esc(monthFormat.format(start))}</span><strong>${new Date(start).getDate()}</strong></div>` +
     `<div class="board-main">` +
     `<div class="board-status">${statusIcon} <span>${esc(status)}</span>${!stale && !live && minutes > 0 && minutes <= 60 ? `<span class="board-countdown">In ${minutes} min</span>` : ""}</div>` +
     `<h2>${esc(session.subjectName || "Online class")}</h2>` +
@@ -312,7 +389,13 @@ export function renderSessions(rows, teacher, now = Date.now(), slots = [], {sta
       `<div class="board-main">` +
       `<div class="board-status">${icon("calendar3")} <span>Online classes</span></div>` +
       `<h2>${ended ? "Class ended" : "No upcoming online class"}</h2>` +
-      (ended ? '<p class="board-note">This online class has finished.</p>' : "") +
+      `<p class="board-note">${
+        ended
+          ? teacher
+            ? "Today's online class has finished. Schedule your next class or check submissions."
+            : "Today's online class has finished. Check your timetable or open Study notes."
+          : "No online class is scheduled right now."
+      }</p>` +
       `</div>` +
       `<div class="board-actions">${emptyBtn}</div>` +
       `</section>` +
@@ -335,12 +418,11 @@ export function renderSessions(rows, teacher, now = Date.now(), slots = [], {sta
 export const homePage = {
   render({role}) {
     return (
-      `<div class="home-layout">` +
+      `<div class="home-layout home-role-${esc(role)}">` +
       `<div id="home-sessions" aria-label="Online class">` +
       `<section class="class-board is-scheduled"><div class="board-main"><div class="board-status">${icon("camera-video")} <span>Online class</span></div><h2>Checking your classes&hellip;</h2></div></section>` +
       `</div>` +
-      `${role === "teacher" ? '<div id="home-timetable"></div>' : ""}` +
-      `<div id="home-details"></div>` +
+      `${role === "teacher" ? '<div class="home-workbench"><div id="home-timetable"></div><div id="home-details"></div></div>' : '<div id="home-details"></div>'}` +
       `</div>`
     );
   },
@@ -358,7 +440,6 @@ export const homePage = {
     let stalePreview = false;
     let lastHtml = null;
 
-    // Show non-actionable cached schedule preview while verifying live server status
     const cached = readHomeCache(ctx.user?.id);
     if (cached && Array.isArray(cached.rows)) {
       rows = cached.rows;
@@ -404,7 +485,7 @@ export const homePage = {
         writeHomeCache(ctx.user?.id, rows, slots);
         paint();
       } catch {
-        if (!stopped) {
+        if (!stopped && (!rows || stalePreview)) {
           rows = null;
           stalePreview = false;
           lastHtml = null;

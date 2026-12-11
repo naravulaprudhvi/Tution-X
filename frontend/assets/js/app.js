@@ -180,9 +180,10 @@ el("mobile-menu")?.addEventListener("click", () => {
 });
 document.addEventListener("click", event => {
   if (!event.target.closest("#account-menu")) el("account-menu").open = false;
-  if (!event.target.closest("#mobile-menu, #nav") && document.body.classList.contains("nav-open")) {
+  if (!event.target.closest("#mobile-menu, #teacher-mob-more, #nav") && document.body.classList.contains("nav-open")) {
     document.body.classList.remove("nav-open");
     el("mobile-menu").setAttribute("aria-expanded", "false");
+    el("teacher-mob-more")?.setAttribute("aria-expanded", "false");
   }
 });
 document.addEventListener("keydown", event => {
