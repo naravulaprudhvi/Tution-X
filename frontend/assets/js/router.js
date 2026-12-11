@@ -36,17 +36,16 @@ export const NAV = {
   ],
   student: [
     ["home", "Home", "bi-house-door"],
-    ["timetable", "Class Schedule", "bi-calendar3"],
-    ["assignments", "My Homework", "bi-journal-check"],
-    ["materials", "Study Materials", "bi-book"],
-    ["quizzes", "Practice Quiz", "bi-ui-radios"],
-    ["live", "Live Classes", "bi-camera-video"]
+    ["live", "Classes", "bi-camera-video"],
+    ["assignments", "Homework", "bi-journal-check"],
+    ["materials", "Study", "bi-book"],
+    ["family", "For Parents", "bi-people"]
   ]
 };
 
 const EXTRA_ROUTES = {
   teacher: ["student-profile", "notifications"],
-  student: ["family", "chat", "profile"]
+  student: ["timetable", "quizzes", "chat", "profile"]
 };
 
 const ROUTE_TITLES = {
@@ -120,7 +119,9 @@ const PAGES = {
 let activeCleanup = null;
 
 export function createRouter(getContext) {
+  let revision = 0;
   async function navigate() {
+    const current = ++revision;
     const ctx = getContext();
     if (!ctx.role || !NAV[ctx.role]) return;
 
@@ -147,25 +148,21 @@ export function createRouter(getContext) {
       activeCleanup = null;
     }
 
-    const subtleFamilyNav =
-      ctx.role === "student"
-        ? `<a class="nav-i tx-nav-subtle ${key === "family" || key === "chat" || key === "profile" ? "on" : ""}" href="#family" title="Family Information"><i class="bi bi-people" aria-hidden="true"></i><span>Family Information</span></a>`
-        : "";
-
+    const group = {timetable: "live", quizzes: "materials", chat: "family", profile: "family"};
+    const activeKey = ctx.role === "student" ? group[key] || key : key;
     el("nav").innerHTML =
       `<div class="side-brand-wrap"><a class="brand" href="#home" title="Tution X"><i>X</i><span class="side-brand-text">Tution X</span></a></div>` +
       `<div class="side-links">` +
       NAV[ctx.role]
         .map(([k, label, icon]) => {
           const isActive =
-            k === key || (ctx.role === "teacher" && key === "student-profile" && k === "students");
+            k === activeKey || (ctx.role === "teacher" && key === "student-profile" && k === "students");
           return (
             `<a class="nav-i ${isActive ? "on" : ""}" href="#${k}" title="${label}">` +
             `<i class="bi ${icon}" aria-hidden="true"></i><span>${label}</span></a>`
           );
         })
         .join("") +
-      subtleFamilyNav +
       `</div>`;
 
     const roleTitles = ROUTE_TITLES[ctx.role] || {};
@@ -178,14 +175,25 @@ export function createRouter(getContext) {
 
     try {
       const page = PAGES[key];
-      el("view").innerHTML = await page.render(ctx);
+      const html = await page.render(ctx);
+      if (revision !== current) return;
+      const groupLinks = {
+        live: [["live", "Online classes"], ["timetable", "Timetable"]],
+        materials: [["materials", "Materials"], ["quizzes", "Quizzes"]]
+      };
+      const links = ctx.role === "student" && groupLinks[activeKey];
+      const tabs = links ? `<nav aria-label="Section pages" class="d-flex gap-2 mb-3">${links.map(([route, label]) =>
+        `<a class="btn ${route === key ? "btn-mark" : "btn-outline-dark"}" href="#${route}">${label}</a>`).join("")}</nav>` : "";
+      el("view").innerHTML = tabs + html;
       if (typeof page.wire === "function") {
         const cleanup = await page.wire(ctx, navigate);
         if (typeof cleanup === "function") {
-          activeCleanup = cleanup;
+          if (revision === current) activeCleanup = cleanup;
+          else cleanup();
         }
       }
     } catch (err) {
+      if (revision !== current) return;
       console.error(`Failed to load page "${key}":`, err);
       const code = String(err?.code || "");
       const status = Number(err?.status || 0);

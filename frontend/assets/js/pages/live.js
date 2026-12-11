@@ -1,9 +1,9 @@
+import {loadSessions, sessionState} from "../services/classSessions.js";
 import {callFn, esc} from "../fb.js";
 import {
   confirmAction,
   el,
   emptyState,
-  fetchRows,
   field,
   fmtDateTime,
   openModal,
@@ -12,6 +12,8 @@ import {
   selectField,
   toast
 } from "../ui.js";
+
+export const hostInstructions = "Open Jitsi and sign in as moderator to admit students.";
 
 const uiState = {
   classFilter: "all"
@@ -30,37 +32,22 @@ export const livePage = {
       return `${pageGuide("Live Classes", "Join scheduled online classes shared by your teacher.")}${emptyState("Your class is not assigned yet. Ask your teacher to assign your class.")}`;
     }
 
-    const classes = cFilter
-      ? await fetchRows("live_classes", (q) => q.eq("class_id", cFilter).order("scheduled_at", {ascending: false}).limit(40))
-      : await fetchRows("live_classes", (q) => q.order("scheduled_at", {ascending: false}).limit(40));
-
-    const nowMs = Date.now();
-    const rowsHtml = classes
-      .map((l) => {
-        const schedMs = Date.parse(l.scheduledAt);
-        const endMs = Number.isFinite(schedMs) ? schedMs + Number(l.durationMinutes || 45) * 60_000 : null;
-        const expired = l.status === "ended" || (l.status === "scheduled" && endMs && nowMs > endMs + 30 * 60_000);
-        const canStudentJoin = l.status === "live" || (l.status === "scheduled" && schedMs && nowMs >= schedMs - 15 * 60_000 && !expired);
-
-        const badge =
-          l.status === "live"
-            ? `<span class="pill ok">Live now</span>`
-            : expired
-              ? `<span class="pill bad">Ended</span>`
-              : `<span class="pill warn">Scheduled</span>`;
-
+    const classes = await loadSessions(cFilter, {limit: 40, history: true});
+    const rowsHtml = classes.map((l) => {
+        const {url, live, expired, joinWindow, label} = sessionState(l);
+        const badge = `<span class="pill ${live ? "ok" : expired ? "bad" : "warn"}">${label}</span>`;
         const actions = isTeacher
           ? `<td class="text-nowrap">` +
             (l.status !== "ended"
               ? `${l.status !== "live" ? `<button type="button" class="btn btn-mark btn-sm me-1 btn-live-status" data-id="${esc(l.id)}" data-status="live">Start class</button>` : ""}` +
-                `<a class="btn btn-outline-dark btn-sm me-1" href="${esc(l.joinUrl)}" target="_blank" rel="noopener noreferrer">Open Jitsi</a>` +
+                (url ? `<a class="btn btn-outline-dark btn-sm me-1" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open Jitsi</a>` : "Meeting link unavailable ") +
                 `<button type="button" class="btn btn-outline-danger btn-sm btn-live-end" data-id="${esc(l.id)}" data-title="${esc(l.title)}">End</button>`
               : `<span class="small text-muted">Completed</span>`) +
             `</td>`
           : `<td>${
-              canStudentJoin
-                ? `<a class="btn btn-mark btn-sm" href="${esc(l.joinUrl)}" target="_blank" rel="noopener noreferrer">Join live class</a>`
-                : `<span class="small text-muted">${expired ? "Session ended" : "Not started yet"}</span>`
+              joinWindow && url
+                ? `<a class="btn btn-mark btn-sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${live ? "Join class" : "Enter waiting room"}</a>`
+                : `<span class="small text-muted">${expired ? "Session ended" : joinWindow ? "Meeting link unavailable" : "Not started yet"}</span>`
             }</td>`;
 
         return (
@@ -97,12 +84,15 @@ export const livePage = {
     return (
       toolbar +
       renderTable(headers, rowsHtml, "No live classes scheduled.") +
-      `<p class="small text-muted mt-2">Rooms use unguessable server-generated Jitsi URLs. Note: public <code>meet.jit.si</code> does not enforce Jitsi-side moderator authentication without JaaS (JWT) configuration.</p>`
+      (isTeacher ? `<p class="small text-muted mt-2">${hostInstructions}</p>` : "")
     );
   },
 
   wire({ role }, navigate) {
-    if (role !== "teacher") return;
+    if (role !== "teacher") {
+      const timer = setTimeout(navigate, 15000);
+      return () => clearTimeout(timer);
+    }
 
     const classOptions = Array.from({ length: 10 }, (_, i) => ({
       value: i + 1,
@@ -137,7 +127,11 @@ export const livePage = {
       });
     });
 
-    document.querySelectorAll(".btn-live-status").forEach((btn) => {
+    livePage.wireSessionActions(document, navigate);
+  },
+
+  wireSessionActions(root, navigate) {
+    root.querySelectorAll(".btn-live-status").forEach((btn) => {
       btn.addEventListener("click", async () => {
         btn.disabled = true;
         try {
@@ -145,7 +139,7 @@ export const livePage = {
             liveClassId: btn.dataset.id,
             status: btn.dataset.status
           });
-          toast("Live class started. Students notified.", "ok");
+          toast(`Class marked live. ${hostInstructions}`, "ok");
           await navigate();
         } catch (err) {
           toast(err?.message || "Could not start class.", "bad");
@@ -154,7 +148,7 @@ export const livePage = {
       });
     });
 
-    document.querySelectorAll(".btn-live-end").forEach((btn) => {
+    root.querySelectorAll(".btn-live-end").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const ok = await confirmAction({
           title: "End live class",
@@ -163,12 +157,18 @@ export const livePage = {
           danger: true
         });
         if (!ok) return;
-        await callFn("updateLiveClassStatus", {
-          liveClassId: btn.dataset.id,
-          status: "ended"
-        });
-        toast("Live class ended.", "ok");
-        await navigate();
+        btn.disabled = true;
+        try {
+          await callFn("updateLiveClassStatus", {
+            liveClassId: btn.dataset.id,
+            status: "ended"
+          });
+          toast("Live class ended.", "ok");
+          await navigate();
+        } catch (err) {
+          toast(err?.message || "Could not end class.", "bad");
+          btn.disabled = false;
+        }
       });
     });
   }

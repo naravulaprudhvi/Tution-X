@@ -1085,7 +1085,7 @@ a.tx-user-chip:hover {
 
   body.role-student .side-links {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     width: 100%;
     gap: 0;
   }
@@ -1108,8 +1108,12 @@ a.tx-user-chip:hover {
     color: var(--accent);
   }
 
-  body.role-student .side a.nav-i.tx-nav-subtle {
-    display: none;
+  body.side-collapsed .shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  body.side-collapsed .side a.nav-i span {
+    display: inline;
   }
 
   body.role-student .side a.nav-i i {
@@ -1156,4 +1160,21 @@ a.tx-user-chip:hover {
   body {
     background: #fff;
   }
+}
+
+
+.tx-class-card {
+  border-top: 4px solid var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.tx-class-card .btn {
+  min-height: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (max-width: 576px) {
+  .tx-class-card .btn-mark { width: 100%; }
 }

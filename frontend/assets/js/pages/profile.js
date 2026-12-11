@@ -1,6 +1,6 @@
 import {esc, getSupabase} from "../fb.js";
 import {requestPushPermission} from "../services/onesignalService.js";
-import {confirmAction, el, field, pageGuide, toast} from "../ui.js";
+import {confirmAction, el, field, pageGuide, showStudentOnboarding, toast} from "../ui.js";
 
 export const profilePage = {
   async render({ role, profile }) {
@@ -33,6 +33,7 @@ export const profilePage = {
         <div class="col-lg-6">
           <div class="panel">
             <h2 class="h5 mb-3">Student details (Read-only)</h2>
+            <button class="btn btn-outline-dark mb-3" id="student-tour">How to use Tution X</button>
             <dl class="row mb-0 small">
               <dt class="col-sm-4 text-muted">Full name</dt>
               <dd class="col-sm-8">${esc(profile.name)}</dd>
@@ -85,6 +86,8 @@ export const profilePage = {
     });
 
     if (role !== "student") return;
+
+    el("student-tour")?.addEventListener("click", () => showStudentOnboarding(user.id, {force: true}));
 
     el("profile-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();

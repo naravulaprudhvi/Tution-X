@@ -75,14 +75,20 @@ async function updateLiveClassStatus(req, body) {
   }
 
   const supabase = getSupabaseAdmin();
-  const {data: existing} = await supabase.from("live_classes").select("*").eq("id", liveClassId.trim()).maybeSingle();
+  const {data: existing, error: readError} = await supabase.from("live_classes").select("*").eq("id", liveClassId.trim()).maybeSingle();
+  if (readError) throw new AppError(500, "internal", "Could not load class status.");
   if (!existing) throw new AppError(404, "not-found", "Live class not found.");
+  if (existing.status === status) return {ok: true, status};
+  if (existing.status === "ended") throw new AppError(409, "failed-precondition", "This class has ended.");
 
   const updates = {status};
   if (status === "live") updates.started_at = new Date().toISOString();
   if (status === "ended") updates.ended_at = new Date().toISOString();
 
-  await supabase.from("live_classes").update(updates).eq("id", existing.id);
+  const {data: changed, error} = await supabase.from("live_classes").update(updates)
+    .eq("id", existing.id).eq("status", existing.status).select("id").maybeSingle();
+  if (error) throw new AppError(500, "internal", "Could not save class status.");
+  if (!changed) throw new AppError(409, "failed-precondition", "Class status changed. Refresh and try again.");
 
   if (status === "live") {
     await notifyClass({

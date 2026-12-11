@@ -7,7 +7,7 @@ import {
 } from "./services/authService.js";
 import {loginOneSignal} from "./services/onesignalService.js";
 import {subscribeTableChanges, unsubscribeAllChannels} from "./services/realtimeService.js";
-import {el, initModal, renderErrorPanel, showStudentOnboarding} from "./ui.js";
+import {el, initModal, renderErrorPanel} from "./ui.js";
 import {createRouter, NAV} from "./router.js";
 
 const state = {
@@ -151,9 +151,6 @@ async function initSession(session) {
 
   await router.navigate();
 
-  if (state.role === "student") {
-    showStudentOnboarding(u.id);
-  }
 }
 
 initModal(() => router.navigate());

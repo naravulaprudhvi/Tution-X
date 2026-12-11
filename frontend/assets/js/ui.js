@@ -325,19 +325,19 @@ export function renderErrorPanel(
 const ONBOARDING_STEPS = [
   {
     title: "Welcome! Start learning from Home.",
-    body: "Your Home screen shows your next class, pending homework, upcoming quiz, new notes, and announcements."
+    body: "Your Home screen shows your next class, pending homework, quizzes, and teacher updates."
   },
   {
     title: "Join live classes and check your schedule.",
-    body: "Use Join Class or Live Classes when your teacher starts a session, and Class Schedule for daily timings."
+    body: "Use Join class when your teacher starts a session. Open Classes for online sessions and your timetable."
   },
   {
-    title: "Complete My Homework & Practice Quizzes.",
-    body: "Open My Homework to send your answers or notebook photos, and Practice Quiz to test what you learned."
+    title: "Find homework and quizzes.",
+    body: "Open Homework to send your answers or notebook photos. Open Study for quizzes and materials."
   },
   {
-    title: "Family Information is in one quiet place.",
-    body: "Parents can check attendance, academic progress, fees, receipts, and teacher updates anytime from Family Information."
+    title: "Open For Parents for family information.",
+    body: "Parents can check attendance, academic progress, fees, receipts, and teacher updates under For Parents."
   }
 ];
 

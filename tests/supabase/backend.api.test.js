@@ -314,3 +314,23 @@ test("Cron fee reminders endpoint requires bearer CRON_SECRET", async () => {
   const body = await okCron.json();
   assert.equal(body.ok, true);
 });
+
+test("Teacher schedules, starts and ends the same Jitsi room and only its class receives the start alert", async () => {
+  const response = await postRpc("createLiveClass", {
+    classId: 5, title: "Fractions", subjectName: "Maths", scheduledAt: new Date().toISOString(), durationMinutes: 45
+  }, "tok-teacher");
+  assert.equal(response.status, 200);
+  const {liveClassId, joinUrl} = response.json.data;
+  assert.match(joinUrl, /^https:\/\/meet\.jit\.si\/tutionx-[a-f0-9]{32}$/);
+  const change = (status, token) => postRpc("updateLiveClassStatus", {liveClassId, status}, token);
+  assert.equal((await change("live", "tok-student1")).status, 403);
+  assert.equal((await change("live", "tok-teacher")).status, 200);
+  const read = () => mem.from("live_classes").select("*").eq("id", liveClassId).single();
+  assert.equal((await read()).data.join_url, joinUrl);
+  assert.equal((await read()).data.status, "live");
+  const alerts = await mem.from("notifications").select("*").eq("type", "live_class_started");
+  assert.deepEqual(alerts.data.map(n => n.user_id), [STUDENT1_UID]);
+  assert.equal((await change("ended", "tok-teacher")).status, 200);
+  assert.equal((await read()).data.status, "ended");
+  assert.equal((await change("live", "tok-teacher")).status, 409);
+});

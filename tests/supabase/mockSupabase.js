@@ -34,6 +34,10 @@ function createMemorySupabase(initialTables = {}, initialUsers = {}) {
     const matchRow = (row) =>
       filters.every((f) => {
         if (f.type === "eq") return row[f.col] === f.val;
+        if (f.type === "gt") return row[f.col] > f.val;
+        if (f.type === "gte") return row[f.col] >= f.val;
+        if (f.type === "lt") return row[f.col] < f.val;
+        if (f.type === "lte") return row[f.col] <= f.val;
         if (f.type === "neq") return row[f.col] !== f.val;
         if (f.type === "in") return f.vals.includes(row[f.col]);
         return true;
@@ -169,6 +173,22 @@ function createMemorySupabase(initialTables = {}, initialUsers = {}) {
       },
       eq(col, val) {
         filters.push({type: "eq", col, val});
+        return builder;
+      },
+      gt(col, val) {
+        filters.push({type: "gt", col, val});
+        return builder;
+      },
+      gte(col, val) {
+        filters.push({type: "gte", col, val});
+        return builder;
+      },
+      lt(col, val) {
+        filters.push({type: "lt", col, val});
+        return builder;
+      },
+      lte(col, val) {
+        filters.push({type: "lte", col, val});
         return builder;
       },
       neq(col, val) {
