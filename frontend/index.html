@@ -20,47 +20,16 @@
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
   <link href="assets/css/app.css" rel="stylesheet">
 </head>
-<body>
-  <header class="pub-nav py-3">
-    <div class="container d-flex flex-wrap justify-content-between align-items-center gap-3">
-      <a class="brand" href="index.html">Tution<i>X</i></a>
-      <nav class="d-flex flex-wrap gap-1" aria-label="Public">
-        <a class="on" href="index.html">Sign in</a>
-        <a href="features.html">Features</a>
-        <a href="contact.html">Contact</a>
-        <a href="privacy.html">Privacy</a>
-        <a href="terms.html">Terms</a>
-      </nav>
-    </div>
-  </header>
-
-  <section class="hero">
-    <div class="container">
-      <div class="row g-4 g-lg-5 align-items-center">
-        <div class="col-lg-7">
-          <div class="hero-eyebrow"><i class="bi bi-mortarboard" aria-hidden="true"></i> Classes 1–10 Tuition Platform</div>
-          <h1 class="mb-3">Run your tuition centre from one workspace.</h1>
-          <p class="hero-lead mb-4">Attendance, live classes, homework, study materials, practice quizzes, and verified fee management built for Classes 1–10.</p>
-          <div class="row g-3 small text-muted">
-            <div class="col-sm-6 d-flex align-items-start gap-2">
-              <i class="bi bi-check2-circle text-primary mt-1" aria-hidden="true"></i>
-              <span>Simple learning-first workspace for students</span>
-            </div>
-            <div class="col-sm-6 d-flex align-items-start gap-2">
-              <i class="bi bi-check2-circle text-primary mt-1" aria-hidden="true"></i>
-              <span>Complete class, fee &amp; attendance control for teachers</span>
-            </div>
-          </div>
-        </div>
-        <div class="col-lg-5">
-          <div class="login-card">
-            <h2 class="h4 mb-1">Welcome back</h2>
-            <p class="small text-muted mb-4">Sign in with your teacher or student credentials.</p>
-
+<body class="signin-page">
+  <header class="signin-top"><a class="brand" href="index.html" aria-label="Tution X home">Tution<i>X</i></a><a href="contact.html">Contact the centre</a></header>
+  <main class="signin-main">
+    <div class="signin-form">
+      <h1>Sign in</h1>
+      <p>Use the account your tuition centre gave you.</p>
             <form id="login-form" novalidate>
               <div class="mb-3">
                 <label class="form-label" for="em">Email or username</label>
-                <input id="em" type="text" class="form-control" autocomplete="username" placeholder="name@example.com or student username" required>
+                <input id="em" type="text" class="form-control" autocomplete="username" placeholder="Enter your email or username" required>
               </div>
               <div class="mb-3">
                 <label class="form-label" for="pw">Password</label>
@@ -70,56 +39,10 @@
               <button type="submit" class="btn btn-mark w-100" id="go">Sign in</button>
               <button type="button" id="reset" class="btn btn-link w-100 mt-1 text-decoration-none small">Forgot password?</button>
             </form>
-
-            <p class="small text-muted mb-0 mt-3 border-top pt-3">Accounts are provisioned by your tuition centre teacher. Public self-registration is disabled.</p>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <main class="container py-5" id="features">
-    <div class="row g-4">
-      <div class="col-md-6 col-lg-3">
-        <div class="feat">
-          <div class="feat-icon"><i class="bi bi-camera-video" aria-hidden="true"></i></div>
-          <h3 class="h6 mb-1">Live &amp; recorded classes</h3>
-          <p class="small text-muted mb-0">Join scheduled Jitsi sessions in one click and review class recordings anytime.</p>
-        </div>
-      </div>
-      <div class="col-md-6 col-lg-3">
-        <div class="feat">
-          <div class="feat-icon"><i class="bi bi-ui-radios" aria-hidden="true"></i></div>
-          <h3 class="h6 mb-1">Server-graded quizzes</h3>
-          <p class="small text-muted mb-0">Answer keys stay strictly on the server with timed assessments and published results.</p>
-        </div>
-      </div>
-      <div class="col-md-6 col-lg-3">
-        <div class="feat">
-          <div class="feat-icon"><i class="bi bi-credit-card" aria-hidden="true"></i></div>
-          <h3 class="h6 mb-1">Verified fee receipts</h3>
-          <p class="small text-muted mb-0">Razorpay test checkout and offline receipts with server verification and due reminders.</p>
-        </div>
-      </div>
-      <div class="col-md-6 col-lg-3">
-        <div class="feat">
-          <div class="feat-icon"><i class="bi bi-shield-lock" aria-hidden="true"></i></div>
-          <h3 class="h6 mb-1">Private by default</h3>
-          <p class="small text-muted mb-0">Strict role and class isolation protects student profiles, fees, and grades.</p>
-        </div>
-      </div>
     </div>
   </main>
-
-  <footer class="container py-4 border-top small text-muted d-flex flex-wrap justify-content-between gap-2">
-    <span>Tution X — Tuition centre management for Classes 1–10</span>
-    <span class="d-flex gap-3">
-      <a href="features.html">Features</a>
-      <a href="contact.html">Contact</a>
-      <a href="privacy.html">Privacy policy</a>
-      <a href="terms.html">Terms</a>
-    </span>
-  </footer>
+  <footer class="signin-footer"><span>Tution X &middot; Classes 1&ndash;10</span>
+    <nav aria-label="About the centre"><a href="features.html">Features</a><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a></nav></footer>
   <script type="module" src="assets/js/pages/login.js"></script>
 </body>
 </html>

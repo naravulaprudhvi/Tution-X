@@ -1173,7 +1173,7 @@ a.tx-user-chip:hover {
 .shell .top-inner-title { flex: 1; min-width: 0; overflow: hidden; }
 .mobile-menu, .side-toggle-btn, .shell .tx-bell { min-width: 44px; min-height: 44px; }
 .mobile-menu { display: none; }
-.shell .btn, .home-link, .home-group header a, .tx-link-chip { min-height: 44px; min-width: 44px; }
+.shell .btn, .home-link, .home-group header a { min-height: 44px; min-width: 44px; }
 .shell .btn { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; }
 .account-menu { position: relative; flex-shrink: 0; }
 .account-menu summary, .home-group header a, .home-link {
@@ -1397,45 +1397,6 @@ a.tx-user-chip:hover {
 .home-notice summary i { color: var(--accent); flex-shrink: 0; }
 .home-notice p { padding: 0 0 .75rem 1.65rem; margin: 0; color: var(--ink-2); overflow-wrap: anywhere; font-size: .91rem; }
 
-.tx-quick-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .5rem;
-  margin-top: 1.25rem;
-}
-.tx-link-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: .45rem;
-  padding: .45rem .85rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  color: var(--ink-2);
-  font-size: .86rem;
-  font-weight: 600;
-  text-decoration: none;
-  transition: border-color var(--ease), background-color var(--ease), color var(--ease);
-}
-.tx-link-chip i { color: var(--accent); }
-.tx-link-chip:hover, .tx-link-chip:focus-visible {
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-  color: var(--accent);
-}
-
-.tx-quiet-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .75rem 1.5rem;
-  margin-top: 1.35rem;
-  padding-top: .9rem;
-  border-top: 1px solid var(--line);
-  font-size: .84rem;
-  color: var(--muted);
-}
-.tx-quiet-summary strong { color: var(--ink); font-variant-numeric: tabular-nums; margin-right: .25rem; }
-
 .home-muted { margin: .6rem 0; color: var(--muted); font-size: .9rem; }
 
 @media (min-width: 821px) {
@@ -1469,9 +1430,66 @@ a.tx-user-chip:hover {
   .home-next { gap: .6rem; flex-wrap: wrap; padding: .75rem .1rem; }
   .home-next > div { flex: 1 1 140px; }
   .home-next .next-symbol { display: none; }
-  .tx-link-chip { flex: 1 1 auto; justify-content: center; }
   body.role-student .side a.nav-i { font-size: .65rem; padding: .35rem .05rem; letter-spacing: -.01em; }
 }
-@media (max-width: 390px) {
-  .account-menu summary span { display: none; }
+
+
+/* A dated lesson sheet is the visual anchor on both dashboards. */
+.home-layout { max-width: 990px; }
+.home-layout .tx-class-card {
+  position: relative;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: clamp(1rem, 2vw, 1.75rem);
+  padding: clamp(1.25rem, 3vw, 2.4rem);
+  border-radius: 14px;
+  box-shadow: none;
+}
+.lesson-date {
+  display: grid; text-align: center; width: 72px; overflow: hidden;
+  border: 1px solid #c9c8da; border-radius: 8px; background: #fff; color: #292641;
+}
+.lesson-date span {
+  padding: .24rem; font-size: .76rem; letter-spacing: .09em; text-transform: uppercase;
+  background: #ecebf6; font-weight: 700; color: #494568;
+}
+.lesson-date strong { font-size: 2.2rem; line-height: 1.25; padding: .15rem; font-variant-numeric: tabular-nums; }
+.is-live .lesson-date { border-color: #646088; color: #fff; background: transparent; }
+.is-live .lesson-date span { background: #454069; color: #f3f1ff; }
+.class-board.is-live { background: #26234d; }
+.class-board .board-status { border: 0; padding: 0; background: transparent; }
+.class-board.is-live .board-status { background: transparent; color: #b2eccb; }
+.class-board.is-waiting .board-status { background: transparent; color: #80420b; }
+.class-board .tx-live-dot { background: currentColor; }
+.class-board h2 { font-size: clamp(1.75rem, 3.2vw, 2.75rem); letter-spacing: -.046em; }
+.board-schedule { font-variant-numeric: tabular-nums; }
+.home-next { background: transparent; }
+.home-group h2 { font-weight: 700; letter-spacing: -.03em; }
+.account-menu summary { min-width: 44px; }
+.shell .btn[hidden] { display: none; }
+.signin-page { min-height: 100dvh; display: flex; flex-direction: column; background: #f8f8fc; }
+.signin-top, .signin-footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .55rem clamp(1.1rem, 6vw, 6rem); }
+.signin-top { border-bottom: 1px solid #dedde8; }
+.signin-top a, .signin-footer a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
+.signin-main { flex: 1; display: grid; place-items: center; padding: clamp(2rem, 7vh, 5rem) 1.1rem; }
+.signin-form { width: min(100%, 428px); }
+.signin-form h1 { font-size: clamp(2.4rem, 5vw, 3.2rem); line-height: 1.1; letter-spacing: -.055em; }
+.signin-form > p { color: #525368; margin-bottom: 1.8rem; }
+.signin-form input, .signin-form .btn { min-height: 48px; }
+.signin-footer { border-top: 1px solid #dedde8; color: #525368; font-size: .87rem; flex-wrap: wrap; }
+.signin-footer nav { display: flex; gap: 1rem; }
+.signin-page :focus-visible { outline: 3px solid #423aa0; outline-offset: 2px; }
+@media (max-width: 700px) {
+  .home-layout .tx-class-card { display: block; }
+  .lesson-date { float: right; width: 48px; margin-left: .55rem; }
+  .lesson-date strong { font-size: 1.45rem; }
+  .lesson-date span { padding: .16rem; font-size: .66rem; }
+  .board-actions { margin-top: 1rem; width: 100%; clear: both; }
+  .class-board .btn-mark { width: 100%; }
+}
+
+.home-notice summary::after { content: "+"; margin-left: auto; color: #59596a; font-size: 1.15rem; }
+.home-notice[open] summary::after { content: "\2212"; }
+.role-teacher .side a[href="#students"], .role-teacher .side a[href="#chat"] { border-top: 1px solid var(--line); border-radius: 0; margin-top: .35rem; }
+@media (max-width: 820px) {
+  body.role-student .side a.nav-i { font-size: .72rem; }
 }

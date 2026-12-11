@@ -4,6 +4,7 @@ import {loadSessions, sessionState} from "../services/classSessions.js";
 import {hostInstructions, livePage, scheduleClass} from "./live.js";
 
 const dayFormat = new Intl.DateTimeFormat("en-IN", {weekday: "long", day: "numeric", month: "short"});
+const monthFormat = new Intl.DateTimeFormat("en-IN", {month: "short"});
 const timeFormat = new Intl.DateTimeFormat("en-IN", {hour: "numeric", minute: "2-digit"});
 const icon = (name) => `<i class="bi bi-${name}" aria-hidden="true"></i>`;
 
@@ -50,7 +51,8 @@ function writeHomeCache(uid, rows, slots) {
     if (typeof sessionStorage === "undefined" || !uid) return;
     sessionStorage.setItem(
       `tx_home_cache_${uid}`,
-      JSON.stringify({savedAt: Date.now(), rows: rows || [], slots: slots || []})
+      JSON.stringify({savedAt: Date.now(), rows: (rows || []).map(({id, status, title, classId, subjectName, scheduledAt, durationMinutes}) =>
+        ({id, status, title, classId, subjectName, scheduledAt, durationMinutes})), slots: slots || []})
     );
   } catch {
     // ignore storage quota errors
@@ -96,55 +98,10 @@ async function teacherTimetable() {
 }
 
 async function teacherDetails() {
-  const errors = [];
-  const [reviews, activeStudents, dueFees] = await Promise.all([
-    settledFetch("reviews", fetchCount("assignment_submissions", (q) => q.eq("status", "submitted")), 0, errors),
-    settledFetch("students", fetchCount("profiles", (q) => q.eq("role", "student").eq("active", true)), 0, errors),
-    settledFetch("fees", fetchCount("fee_records", (q) => q.in("status", ["pending", "partially_paid", "overdue"])), 0, errors)
-  ]);
-
-  const attention = [];
-  if (reviews > 0) {
-    attention.push(
-      taskRow(
-        "#assignments",
-        "journal-check",
-        "Homework to review",
-        `${reviews} ${reviews === 1 ? "submission" : "submissions"} waiting`,
-        true
-      )
-    );
-  }
-  if (dueFees > 0) {
-    attention.push(
-      taskRow(
-        "#fees",
-        "credit-card",
-        "Fee collections",
-        `${dueFees} ${dueFees === 1 ? "student fee" : "student fees"} unpaid or partial`
-      )
-    );
-  }
-
-  return (
-    (attention.length
-      ? `<section class="home-group"><h2>Needs attention</h2>${attention.join("")}</section>`
-      : "") +
-    `<section class="home-group">` +
-    `<header><h2>Manage centre</h2><a href="#reports">Performance ${icon("arrow-right")}</a></header>` +
-    `<div class="tx-quick-strip">` +
-    `<a class="tx-link-chip" href="#students">${icon("people")} Students</a>` +
-    `<a class="tx-link-chip" href="#attendance">${icon("check2-square")} Attendance</a>` +
-    `<a class="tx-link-chip" href="#materials">${icon("folder2-open")} Materials &amp; Videos</a>` +
-    `<a class="tx-link-chip" href="#fees">${icon("credit-card")} Fees &amp; Receipts</a>` +
-    `</div>` +
-    `</section>` +
-    `<div class="tx-quiet-summary" aria-label="Centre overview">` +
-    `<span><strong>${esc(activeStudents)}</strong> Active students</span>` +
-    `<span><strong>${esc(reviews)}</strong> Submissions to grade</span>` +
-    `<span><strong>${esc(dueFees)}</strong> Unpaid fee records</span>` +
-    `</div>`
-  );
+  const reviews = await fetchCount("assignment_submissions", q => q.eq("status", "submitted"));
+  if (!reviews) return "";
+  return `<section class="home-group"><h2>Needs attention</h2>
+    ${taskRow("#assignments", "journal-check", "Homework to review", `${reviews} ${reviews === 1 ? "submission" : "submissions"} waiting`, true)}</section>`;
 }
 
 async function studentDetails({profile, user}) {
@@ -211,7 +168,7 @@ async function studentDetails({profile, user}) {
   const work = [];
   if (!failed.has("submissions")) {
     for (const hw of pendingHw) {
-      const dueTxt = hw.deadline ? `Due ${fmtDate(hw.deadline)}` : "Homework";
+      const dueTxt = hw.deadline ? `Homework due ${fmtDate(hw.deadline)}` : "Homework";
       work.push(taskRow("#assignments", "journal-text", dueTxt, hw.title, true));
     }
   }
@@ -223,7 +180,7 @@ async function studentDetails({profile, user}) {
 
   return (
     (work.length
-      ? `<section class="home-group"><header><h2>Your schoolwork</h2><a href="#assignments">All homework ${icon("arrow-right")}</a></header>${work.join("")}</section>`
+      ? `<section class="home-group"><h2>Your schoolwork</h2>${work.join("")}</section>`
       : "") +
     (allNotices.length
       ? `<section class="home-group"><h2>Teacher updates</h2>${allNotices
@@ -233,11 +190,6 @@ async function studentDetails({profile, user}) {
           )
           .join("")}</section>`
       : "") +
-    `<div class="tx-quick-strip" aria-label="Study and parent links">` +
-    `<a class="tx-link-chip" href="#materials">${icon("book")} Notes &amp; Videos</a>` +
-    `<a class="tx-link-chip" href="#quizzes">${icon("ui-checks")} Practice Quizzes</a>` +
-    `<a class="tx-link-chip" href="#family">${icon("people")} Attendance &amp; Fees (Parents)</a>` +
-    `</div>` +
     (errors.length ? '<p class="small text-muted mt-2">Some updates could not load. <button type="button" class="btn btn-outline-dark btn-sm ms-1 home-retry">Try again</button></p>' : "")
   );
 }
@@ -255,7 +207,7 @@ function classCard(session, teacher, now, stale = false) {
           : "Waiting for teacher"
         : joinWindow
           ? "Opening soon"
-          : "Scheduled";
+          : "Next class";
 
   const statusClass = stale
     ? "is-scheduled"
@@ -281,8 +233,8 @@ function classCard(session, teacher, now, stale = false) {
     action = `<a class="btn btn-mark tx-btn-video" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
     if (!live && !teacher) {
       helperNote = waiting
-        ? "Your teacher has not marked this class live yet. Jitsi waits until the teacher joins as moderator."
-        : "Scheduled to start soon. Your teacher has not marked this class live yet.";
+        ? "Your teacher will let you in when class starts."
+        : "You can enter the room before class starts.";
     }
   } else {
     action = '<a class="btn btn-mark tx-btn-cal" href="#timetable">View timetable</a>';
@@ -297,6 +249,7 @@ function classCard(session, teacher, now, stale = false) {
 
   return (
     `<section class="tx-class-card class-board ${statusClass}" aria-label="${esc(status)}">` +
+    `<div class="lesson-date" aria-hidden="true"><span>${monthFormat.format(start)}</span><strong>${new Date(start).getDate()}</strong></div>` +
     `<div class="board-main">` +
     `<div class="board-status">${statusIcon} <span>${esc(status)}</span>${!stale && !live && minutes > 0 && minutes <= 60 ? `<span class="board-countdown">In ${minutes} min</span>` : ""}</div>` +
     `<h2>${esc(session.subjectName || "Online class")}</h2>` +
@@ -359,13 +312,7 @@ export function renderSessions(rows, teacher, now = Date.now(), slots = [], {sta
       `<div class="board-main">` +
       `<div class="board-status">${icon("calendar3")} <span>Online classes</span></div>` +
       `<h2>${ended ? "Class ended" : "No upcoming online class"}</h2>` +
-      `<p class="board-note">${
-        ended
-          ? teacher
-            ? "Today's online class has finished. Schedule the next session or review submissions."
-            : "Today's online class has finished. Check your timetable or review study notes."
-          : "No online class is scheduled right now."
-      }</p>` +
+      (ended ? '<p class="board-note">This online class has finished.</p>' : "") +
       `</div>` +
       `<div class="board-actions">${emptyBtn}</div>` +
       `</section>` +
@@ -457,7 +404,7 @@ export const homePage = {
         writeHomeCache(ctx.user?.id, rows, slots);
         paint();
       } catch {
-        if (!stopped && (!rows || stalePreview)) {
+        if (!stopped) {
           rows = null;
           stalePreview = false;
           lastHtml = null;

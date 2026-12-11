@@ -7,13 +7,13 @@ export const NAV = {
     ["home", "Home", "bi-house-door"],
     ["live", "Online classes", "bi-camera-video"],
     ["timetable", "Timetable", "bi-calendar3"],
-    ["students", "Students", "bi-people"],
-    ["classes", "Classes & Subjects", "bi-book"],
     ["attendance", "Attendance", "bi-check2-square"],
-    ["materials", "Materials & Videos", "bi-folder2-open"],
-    ["assignments", "Assignments", "bi-file-earmark-text"],
-    ["quizzes", "Quizzes & Exams", "bi-ui-checks"],
-    ["fees", "Fees & Reports", "bi-credit-card"],
+    ["assignments", "Homework", "bi-file-earmark-text"],
+    ["quizzes", "Quizzes & exams", "bi-ui-checks"],
+    ["materials", "Study materials", "bi-folder2-open"],
+    ["students", "Students", "bi-people"],
+    ["classes", "Grades & subjects", "bi-book"],
+    ["fees", "Fees & receipts", "bi-credit-card"],
     ["reports", "Performance", "bi-bar-chart"],
     ["chat", "Messages", "bi-chat-left-text"],
     ["notices", "Announcements", "bi-megaphone"]
@@ -103,28 +103,6 @@ const PAGES = {
 let activeCleanup = null;
 
 const GROUP = {timetable: "live", quizzes: "materials", chat: "family", profile: "family"};
-const PREFETCHED = new Set();
-
-function prefetchRoutes(role) {
-  const targets =
-    role === "student"
-      ? ["live", "assignments", "materials", "family", "quizzes", "timetable"]
-      : ["live", "timetable", "students", "attendance", "materials", "fees", "assignments"];
-  const run = () => {
-    targets.forEach((key) => {
-      if (!PREFETCHED.has(key) && PAGES[key]) {
-        PREFETCHED.add(key);
-        PAGES[key]().catch(() => {});
-      }
-    });
-  };
-  if (typeof requestIdleCallback === "function") {
-    requestIdleCallback(run, {timeout: 1200});
-  } else {
-    setTimeout(run, 350);
-  }
-}
-
 export function createRouter(getContext) {
   let revision = 0;
   async function navigate() {
@@ -209,9 +187,6 @@ export function createRouter(getContext) {
           if (revision === current) activeCleanup = cleanup;
           else cleanup();
         }
-      }
-      if (key === "home" && revision === current) {
-        prefetchRoutes(ctx.role);
       }
     } catch (err) {
       if (revision !== current) return;
