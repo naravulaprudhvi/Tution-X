@@ -19,6 +19,33 @@ const uiState = {
   classFilter: "all"
 };
 
+export function scheduleClass() {
+  const classOptions = Array.from({ length: 10 }, (_, i) => ({
+    value: i + 1,
+    label: `Class ${i + 1}`
+  }));
+  openModal({
+    title: "Schedule live class",
+    submitLabel: "Create live class",
+    successMessage: "Live class scheduled and students notified.",
+    html:
+      selectField("classId", "Class (1-10)", classOptions, 5) +
+      field("subjectName", "Subject", "text", 'maxlength="60" placeholder="Mathematics"') +
+      field("title", "Topic / Title", "text", 'maxlength="120" placeholder="Linear Equations Doubt Session"') +
+      field("scheduledAt", "Date & time", "datetime-local") +
+      field("durationMinutes", "Duration (minutes)", "number", 'min="10" max="180"', "45"),
+    onSubmit: async (data) => {
+      await callFn("createLiveClass", {
+        classId: Number(data.classId),
+        subjectName: data.subjectName,
+        title: data.title,
+        scheduledAt: new Date(data.scheduledAt).toISOString(),
+        durationMinutes: Number(data.durationMinutes)
+      });
+    }
+  });
+}
+
 export const livePage = {
   async render({ role, profile }) {
     const isTeacher = role === "teacher";
@@ -46,7 +73,7 @@ export const livePage = {
             `</td>`
           : `<td>${
               joinWindow && url
-                ? `<a class="btn btn-mark btn-sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${live ? "Join class" : "Enter waiting room"}</a>`
+                ? `<a class="btn btn-mark btn-sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${live ? "Join class" : "Open Jitsi room"}</a>`
                 : `<span class="small text-muted">${expired ? "Session ended" : joinWindow ? "Meeting link unavailable" : "Not started yet"}</span>`
             }</td>`;
 
@@ -94,38 +121,12 @@ export const livePage = {
       return () => clearTimeout(timer);
     }
 
-    const classOptions = Array.from({ length: 10 }, (_, i) => ({
-      value: i + 1,
-      label: `Class ${i + 1}`
-    }));
-
     el("live-class")?.addEventListener("change", async (e) => {
       uiState.classFilter = e.target.value;
       await navigate();
     });
 
-    el("add-live")?.addEventListener("click", () => {
-      openModal({
-        title: "Schedule live class",
-        submitLabel: "Create live class",
-        successMessage: "Live class scheduled and students notified.",
-        html:
-          selectField("classId", "Class (1-10)", classOptions, 5) +
-          field("subjectName", "Subject", "text", 'maxlength="60" placeholder="Mathematics"') +
-          field("title", "Topic / Title", "text", 'maxlength="120" placeholder="Linear Equations Doubt Session"') +
-          field("scheduledAt", "Date & time", "datetime-local") +
-          field("durationMinutes", "Duration (minutes)", "number", 'min="10" max="180"', "45"),
-        onSubmit: async (data) => {
-          await callFn("createLiveClass", {
-            classId: Number(data.classId),
-            subjectName: data.subjectName,
-            title: data.title,
-            scheduledAt: new Date(data.scheduledAt).toISOString(),
-            durationMinutes: Number(data.durationMinutes)
-          });
-        }
-      });
-    });
+    el("add-live")?.addEventListener("click", scheduleClass);
 
     livePage.wireSessionActions(document, navigate);
   },

@@ -1,6 +1,6 @@
 import {callFn, esc, getSupabase} from "../fb.js";
 import {normalizeRow} from "../services/databaseService.js";
-import {deletePrivateFile, getSignedFileUrl, uploadPrivateFile} from "../services/storageService.js";
+import {deletePrivateFile, getSignedFileUrl, getSignedFileUrlsBatch, uploadPrivateFile} from "../services/storageService.js";
 import {
   confirmAction,
   el,
@@ -90,18 +90,14 @@ export const materialsPage = {
         : fetchRows("recorded_lessons", (q) => q.order("created_at", {ascending: false}).limit(60))
     ]);
 
-    const matSignedUrls = await Promise.all(
-      materials.map((m) => (m.storagePath ? getSignedFileUrl("study-materials", m.storagePath) : Promise.resolve("")))
-    );
-    const matUrlMap = new Map(materials.map((m, idx) => [m.id, matSignedUrls[idx]]));
-
-    const lessonSignedUrls = await Promise.all(
-      lessons.map((l) =>
-        l.sourceType === "upload" && l.storagePath
-          ? getSignedFileUrl("recorded-lessons", l.storagePath)
-          : Promise.resolve(l.videoUrl || "")
+    const [matSignedUrls, lessonSignedUrls] = await Promise.all([
+      getSignedFileUrlsBatch("study-materials", materials.map((m) => m.storagePath || "")),
+      getSignedFileUrlsBatch(
+        "recorded-lessons",
+        lessons.map((l) => (l.sourceType === "upload" && l.storagePath ? l.storagePath : l.videoUrl || ""))
       )
-    );
+    ]);
+    const matUrlMap = new Map(materials.map((m, idx) => [m.id, matSignedUrls[idx]]));
     const lessonUrlMap = new Map(lessons.map((l, idx) => [l.id, lessonSignedUrls[idx]]));
 
     const subjectsList = Array.from(

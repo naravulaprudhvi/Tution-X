@@ -259,8 +259,8 @@ export function downloadCsv(filename, headers, rows) {
   URL.revokeObjectURL(url);
 }
 
-export async function fetchRows(tableName, buildFn) {
-  return queryTable(tableName, buildFn);
+export async function fetchRows(tableName, buildFn, selectCols = "*") {
+  return queryTable(tableName, buildFn, selectCols);
 }
 
 export async function fetchPaginated(tableName, buildFn, pageSize = 20, offset = 0) {

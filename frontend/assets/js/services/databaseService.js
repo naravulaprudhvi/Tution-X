@@ -73,9 +73,9 @@ export function normalizeRow(row) {
   return out;
 }
 
-export async function queryTable(tableName, buildFn) {
+export async function queryTable(tableName, buildFn, selectCols = "*") {
   const supabase = await getSupabase();
-  let q = supabase.from(tableName).select("*");
+  let q = supabase.from(tableName).select(selectCols);
   if (typeof buildFn === "function") {
     q = buildFn(q);
   }

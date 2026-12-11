@@ -8,21 +8,66 @@ export const publicConfig = {
   apiBaseUrl: ""
 };
 
+const CACHE_KEY = "tx_public_cfg";
 let hydrated = false;
+let hydratePromise = null;
+
+function readSessionCache() {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    const raw = sessionStorage.getItem(CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed?.supabaseUrl) publicConfig.supabaseUrl = parsed.supabaseUrl;
+    if (parsed?.supabaseAnonKey) publicConfig.supabaseAnonKey = parsed.supabaseAnonKey;
+    if (parsed?.onesignalAppId) publicConfig.onesignalAppId = parsed.onesignalAppId;
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function fetchRemoteConfig() {
+  if (hydratePromise) return hydratePromise;
+  hydratePromise = (async () => {
+    try {
+      const res = await fetch("/api/public-config", {method: "GET"});
+      if (res.ok) {
+        const json = await res.json();
+        if (json.supabaseUrl) publicConfig.supabaseUrl = json.supabaseUrl;
+        if (json.supabaseAnonKey) publicConfig.supabaseAnonKey = json.supabaseAnonKey;
+        if (json.onesignalAppId) publicConfig.onesignalAppId = json.onesignalAppId;
+        try {
+          if (typeof sessionStorage !== "undefined") {
+            sessionStorage.setItem(CACHE_KEY, JSON.stringify({
+              supabaseUrl: publicConfig.supabaseUrl,
+              supabaseAnonKey: publicConfig.supabaseAnonKey,
+              onesignalAppId: publicConfig.onesignalAppId
+            }));
+          }
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+    } catch {
+      // Static hosting fallback uses publicConfig defaults above
+    } finally {
+      hydrated = true;
+      hydratePromise = null;
+    }
+    return publicConfig;
+  })();
+  return hydratePromise;
+}
 
 export async function loadPublicConfig() {
   if (hydrated) return publicConfig;
-  try {
-    const res = await fetch("/api/public-config", {method: "GET"});
-    if (res.ok) {
-      const json = await res.json();
-      if (json.supabaseUrl) publicConfig.supabaseUrl = json.supabaseUrl;
-      if (json.supabaseAnonKey) publicConfig.supabaseAnonKey = json.supabaseAnonKey;
-      if (json.onesignalAppId) publicConfig.onesignalAppId = json.onesignalAppId;
-    }
-  } catch {
-    // Static hosting fallback uses publicConfig defaults above
+  readSessionCache();
+  // Return immediately when valid public credentials are already present,
+  // avoiding a blocking /api/public-config round-trip before Supabase init.
+  if (publicConfig.supabaseUrl && publicConfig.supabaseAnonKey) {
+    hydrated = true;
+    setTimeout(() => { fetchRemoteConfig().catch(() => {}); }, 250);
+    return publicConfig;
   }
-  hydrated = true;
-  return publicConfig;
+  return fetchRemoteConfig();
 }

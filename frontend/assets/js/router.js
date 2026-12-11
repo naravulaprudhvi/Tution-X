@@ -1,34 +1,18 @@
 import {signOutAccount} from "./services/authService.js";
 import {el, renderErrorPanel, renderLoading, toast} from "./ui.js";
 import { homePage } from "./pages/home.js";
-import { studentsPage } from "./pages/students.js";
-import { studentProfilePage } from "./pages/student-profile.js";
-import { classesPage } from "./pages/classes.js";
-import { timetablePage } from "./pages/timetable.js";
-import { attendancePage } from "./pages/attendance.js";
-import { materialsPage } from "./pages/materials.js";
-import { assignmentsPage } from "./pages/assignments.js";
-import { quizzesPage } from "./pages/quizzes.js";
-import { livePage } from "./pages/live.js";
-import { feesPage } from "./pages/fees.js";
-import { chatPage } from "./pages/chat.js";
-import { noticesPage } from "./pages/notices.js";
-import { reportsPage } from "./pages/reports.js";
-import { profilePage } from "./pages/profile.js";
-import { notificationsPage } from "./pages/notifications.js";
-import { familyPage } from "./pages/family.js";
 
 export const NAV = {
   teacher: [
-    ["home", "Dashboard", "bi-grid"],
+    ["home", "Home", "bi-house-door"],
+    ["live", "Online classes", "bi-camera-video"],
+    ["timetable", "Timetable", "bi-calendar3"],
     ["students", "Students", "bi-people"],
     ["classes", "Classes & Subjects", "bi-book"],
-    ["timetable", "Timetable", "bi-calendar3"],
     ["attendance", "Attendance", "bi-check2-square"],
     ["materials", "Materials & Videos", "bi-folder2-open"],
     ["assignments", "Assignments", "bi-file-earmark-text"],
     ["quizzes", "Quizzes & Exams", "bi-ui-checks"],
-    ["live", "Live Classes", "bi-camera-video"],
     ["fees", "Fees & Reports", "bi-credit-card"],
     ["reports", "Performance", "bi-bar-chart"],
     ["chat", "Messages", "bi-chat-left-text"],
@@ -97,26 +81,49 @@ const ROUTE_SUBTITLES = {
   }
 };
 const PAGES = {
-  home: homePage,
-  students: studentsPage,
-  "student-profile": studentProfilePage,
-  classes: classesPage,
-  timetable: timetablePage,
-  attendance: attendancePage,
-  materials: materialsPage,
-  assignments: assignmentsPage,
-  quizzes: quizzesPage,
-  live: livePage,
-  fees: feesPage,
-  reports: reportsPage,
-  chat: chatPage,
-  notices: noticesPage,
-  profile: profilePage,
-  notifications: notificationsPage,
-  family: familyPage
+  home: () => homePage,
+  students: () => import("./pages/students.js").then(m => m.studentsPage),
+  "student-profile": () => import("./pages/student-profile.js").then(m => m.studentProfilePage),
+  classes: () => import("./pages/classes.js").then(m => m.classesPage),
+  timetable: () => import("./pages/timetable.js").then(m => m.timetablePage),
+  attendance: () => import("./pages/attendance.js").then(m => m.attendancePage),
+  materials: () => import("./pages/materials.js").then(m => m.materialsPage),
+  assignments: () => import("./pages/assignments.js").then(m => m.assignmentsPage),
+  quizzes: () => import("./pages/quizzes.js").then(m => m.quizzesPage),
+  live: () => import("./pages/live.js").then(m => m.livePage),
+  fees: () => import("./pages/fees.js").then(m => m.feesPage),
+  reports: () => import("./pages/reports.js").then(m => m.reportsPage),
+  chat: () => import("./pages/chat.js").then(m => m.chatPage),
+  notices: () => import("./pages/notices.js").then(m => m.noticesPage),
+  profile: () => import("./pages/profile.js").then(m => m.profilePage),
+  notifications: () => import("./pages/notifications.js").then(m => m.notificationsPage),
+  family: () => import("./pages/family.js").then(m => m.familyPage)
 };
 
 let activeCleanup = null;
+
+const GROUP = {timetable: "live", quizzes: "materials", chat: "family", profile: "family"};
+const PREFETCHED = new Set();
+
+function prefetchRoutes(role) {
+  const targets =
+    role === "student"
+      ? ["live", "assignments", "materials", "family", "quizzes", "timetable"]
+      : ["live", "timetable", "students", "attendance", "materials", "fees", "assignments"];
+  const run = () => {
+    targets.forEach((key) => {
+      if (!PREFETCHED.has(key) && PAGES[key]) {
+        PREFETCHED.add(key);
+        PAGES[key]().catch(() => {});
+      }
+    });
+  };
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback(run, {timeout: 1200});
+  } else {
+    setTimeout(run, 350);
+  }
+}
 
 export function createRouter(getContext) {
   let revision = 0;
@@ -148,8 +155,9 @@ export function createRouter(getContext) {
       activeCleanup = null;
     }
 
-    const group = {timetable: "live", quizzes: "materials", chat: "family", profile: "family"};
-    const activeKey = ctx.role === "student" ? group[key] || key : key;
+    document.body.classList.remove("nav-open");
+    el("mobile-menu")?.setAttribute("aria-expanded", "false");
+    const activeKey = ctx.role === "student" ? GROUP[key] || key : key;
     el("nav").innerHTML =
       `<div class="side-brand-wrap"><a class="brand" href="#home" title="Tution X"><i>X</i><span class="side-brand-text">Tution X</span></a></div>` +
       `<div class="side-links">` +
@@ -158,7 +166,7 @@ export function createRouter(getContext) {
           const isActive =
             k === activeKey || (ctx.role === "teacher" && key === "student-profile" && k === "students");
           return (
-            `<a class="nav-i ${isActive ? "on" : ""}" href="#${k}" title="${label}">` +
+            `<a class="nav-i ${isActive ? "on" : ""}" href="#${k}" ${isActive ? 'aria-current="page"' : ""} title="${label}">` +
             `<i class="bi ${icon}" aria-hidden="true"></i><span>${label}</span></a>`
           );
         })
@@ -168,13 +176,23 @@ export function createRouter(getContext) {
     const roleTitles = ROUTE_TITLES[ctx.role] || {};
     const roleSubs = ROUTE_SUBTITLES[ctx.role] || {};
     const navItem = NAV[ctx.role].find(([k]) => k === key);
-    el("title").textContent = roleTitles[key] || (navItem ? navItem[1] : "Dashboard");
+    let pageTitle = roleTitles[key] || (navItem ? navItem[1] : "Dashboard");
+    if (ctx.role === "student" && key === "home" && Number.isInteger(Number(ctx.profile?.classId))) {
+      pageTitle = `Class ${ctx.profile.classId} · Home`;
+    }
+    el("title").textContent = pageTitle;
     const subEl = el("subtitle");
-    if (subEl) subEl.textContent = roleSubs[key] || "";
-    el("view").innerHTML = renderLoading("Loading...");
+    if (subEl) subEl.textContent = key === "home" ? "" : roleSubs[key] || "";
+    const existingView = el("view");
+    if (key !== "home") {
+      existingView.innerHTML = renderLoading("Loading...");
+    } else if (!existingView.innerHTML.trim()) {
+      existingView.innerHTML = renderLoading("Checking your classes...");
+    }
 
     try {
-      const page = PAGES[key];
+      const page = await PAGES[key]();
+      if (revision !== current) return;
       const html = await page.render(ctx);
       if (revision !== current) return;
       const groupLinks = {
@@ -191,6 +209,9 @@ export function createRouter(getContext) {
           if (revision === current) activeCleanup = cleanup;
           else cleanup();
         }
+      }
+      if (key === "home" && revision === current) {
+        prefetchRoutes(ctx.role);
       }
     } catch (err) {
       if (revision !== current) return;

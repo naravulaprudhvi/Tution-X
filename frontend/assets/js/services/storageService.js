@@ -33,6 +33,41 @@ export async function getSignedFileUrl(bucket, path, expiresInSec = 3600) {
   return data?.signedUrl || "";
 }
 
+export async function getSignedFileUrlsBatch(bucket, paths, expiresInSec = 3600) {
+  const list = Array.isArray(paths) ? paths : [];
+  if (!bucket || list.length === 0) return [];
+  const results = new Array(list.length).fill("");
+  const toSign = [];
+  list.forEach((p, idx) => {
+    if (!p) return;
+    if (/^https?:\/\//i.test(p)) results[idx] = p;
+    else toSign.push({idx, path: p});
+  });
+  if (toSign.length === 0) return results;
+
+  const supabase = await getSupabase();
+  try {
+    const {data, error} = await supabase.storage
+      .from(bucket)
+      .createSignedUrls(toSign.map((item) => item.path), expiresInSec);
+    if (!error && Array.isArray(data)) {
+      data.forEach((entry, i) => {
+        const target = toSign[i];
+        if (target && entry?.signedUrl) results[target.idx] = entry.signedUrl;
+      });
+      return results;
+    }
+  } catch {
+    // Fallback below if storage adapter lacks batch endpoint
+  }
+
+  const singleUrls = await Promise.all(toSign.map((item) => getSignedFileUrl(bucket, item.path, expiresInSec)));
+  toSign.forEach((item, i) => {
+    results[item.idx] = singleUrls[i] || "";
+  });
+  return results;
+}
+
 export async function deletePrivateFile(bucket, path) {
   if (!bucket || !path) return;
   const supabase = await getSupabase();

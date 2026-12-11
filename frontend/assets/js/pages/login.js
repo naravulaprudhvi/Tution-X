@@ -210,3 +210,4 @@ el("reset")?.addEventListener("click", async () => {
   }
   setFeedback("If that email has an account, a reset link is on its way.", true);
 });
+document.documentElement.dataset.txLoginReady = "1";

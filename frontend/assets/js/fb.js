@@ -2,7 +2,7 @@ import {esc, apiCall, getSupabase} from "./services/supabaseClient.js";
 import {requestPushPermission} from "./services/onesignalService.js";
 import {signOutAccount, fetchOwnProfile, isLocalHost} from "./services/authService.js";
 import {queryTable, queryCount, queryPaginated, normalizeRow} from "./services/databaseService.js";
-import {uploadPrivateFile, getSignedFileUrl, deletePrivateFile} from "./services/storageService.js";
+import {uploadPrivateFile, getSignedFileUrl, getSignedFileUrlsBatch, deletePrivateFile} from "./services/storageService.js";
 import {subscribeTableChanges, unsubscribeChannel, unsubscribeAllChannels} from "./services/realtimeService.js";
 
 export {
@@ -19,6 +19,7 @@ export {
   normalizeRow,
   uploadPrivateFile,
   getSignedFileUrl,
+  getSignedFileUrlsBatch,
   deletePrivateFile,
   subscribeTableChanges,
   unsubscribeChannel,

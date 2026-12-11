@@ -74,9 +74,22 @@ function showBootstrapError(message, retryFn, {allowSignOut = true} = {}) {
   });
 }
 
+async function clearSessionCaches() {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith("tx_home_cache_")) sessionStorage.removeItem(k);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 async function initSession(session) {
   if (!session?.user) {
     initializedUid = "";
+    await clearSessionCaches();
     await stopNotifListener();
     await unsubscribeAllChannels();
     location.replace("index.html");
@@ -137,7 +150,7 @@ async function initSession(session) {
     if (whoWrap) {
       whoWrap.innerHTML = `<span class="tx-user-chip"><i class="bi bi-person-badge" aria-hidden="true"></i><span>${esc(text)}</span></span>`;
     }
-    await startNotifListener(u.id);
+
   } else {
     const text = `${label} · Class ${state.profile.classId}`;
     if (whoEl) whoEl.textContent = text;
@@ -146,12 +159,44 @@ async function initSession(session) {
     }
   }
 
-  // Register user in OneSignal silently if configured and permitted
-  loginOneSignal(u.id).catch(() => {});
-
   await router.navigate();
 
+  // Defer third-party push SDK & badge listeners slightly so primary content paints first
+  setTimeout(() => {
+    if (initializedUid !== u.id) return;
+    loginOneSignal(u.id).catch(() => {});
+    if (role === "teacher") startNotifListener(u.id).catch(() => {});
+  }, 150);
 }
+
+el("skip-main")?.addEventListener("click", event => {
+  event.preventDefault();
+  el("main-content").focus();
+});
+el("mobile-menu")?.addEventListener("click", () => {
+  const open = document.body.classList.toggle("nav-open");
+  el("mobile-menu").setAttribute("aria-expanded", String(open));
+  if (open) el("nav")?.querySelector(".on")?.focus();
+});
+document.addEventListener("click", event => {
+  if (!event.target.closest("#account-menu")) el("account-menu").open = false;
+  if (!event.target.closest("#mobile-menu, #nav") && document.body.classList.contains("nav-open")) {
+    document.body.classList.remove("nav-open");
+    el("mobile-menu").setAttribute("aria-expanded", "false");
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  if (el("account-menu").open) {
+    el("account-menu").open = false;
+    el("account-menu").querySelector("summary").focus();
+  }
+  if (document.body.classList.contains("nav-open")) {
+    document.body.classList.remove("nav-open");
+    el("mobile-menu").setAttribute("aria-expanded", "false");
+    el("mobile-menu").focus();
+  }
+});
 
 initModal(() => router.navigate());
 
@@ -192,11 +237,14 @@ el("side-toggle")?.addEventListener("click", () => {
 
 window.addEventListener("hashchange", () => {
   if (state.role && state.profile) {
+    el("account-menu").open = false;
+    el("main-content").focus({preventScroll: true});
     router.navigate();
   }
 });
 
 el("out")?.addEventListener("click", async () => {
+  await clearSessionCaches();
   await stopNotifListener();
   await unsubscribeAllChannels();
   await signOutAccount();

@@ -33,5 +33,9 @@ export async function loadSessions(classId, {limit = 5, history = false} = {}) {
   ]);
   const rows = [...live, ...recent, ...future, ...ended, ...older];
   const unique = new Map(rows.map(row => [row.id, row]));
-  return [...unique.values()].filter(row => history || !sessionState(row, now).expired);
+  const relevant = [...unique.values()].filter(row => history || !sessionState(row, now).expired);
+  if (history || relevant.length) return relevant;
+  // Only the empty dashboard needs the most recently ended session.
+  return read(q => q.eq("status", "ended").gte("ended_at", new Date(now - 24 * 60 * MINUTE).toISOString())
+    .order("ended_at", {ascending: false}).limit(1));
 }

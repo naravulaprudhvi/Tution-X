@@ -1,6 +1,6 @@
 import {callFn, esc, getSupabase} from "../fb.js";
 import {normalizeRow} from "../services/databaseService.js";
-import {deletePrivateFile, getSignedFileUrl, uploadPrivateFile} from "../services/storageService.js";
+import {deletePrivateFile, getSignedFileUrlsBatch, uploadPrivateFile} from "../services/storageService.js";
 import {
   confirmAction,
   el,
@@ -42,8 +42,9 @@ export const assignmentsPage = {
         (q) => q.eq("assignment_id", assign.id).order("submitted_at", {ascending: false})
       );
 
-      const subUrls = await Promise.all(
-        subs.map((s) => (s.storagePath ? getSignedFileUrl("assignment-submissions", s.storagePath) : Promise.resolve("")))
+      const subUrls = await getSignedFileUrlsBatch(
+        "assignment-submissions",
+        subs.map((s) => s.storagePath || "")
       );
 
       const rowsHtml = subs
@@ -87,14 +88,19 @@ export const assignmentsPage = {
       ? await fetchRows("assignments", (q) => q.eq("class_id", cFilter).order("deadline", {ascending: true}).limit(50))
       : await fetchRows("assignments", (q) => q.order("deadline", {ascending: true}).limit(50));
 
-    const attachmentUrls = await Promise.all(
-      assignments.map((a) => (a.attachmentPath ? getSignedFileUrl("assignments-teacher", a.attachmentPath) : Promise.resolve("")))
-    );
+    const [attachmentUrls, subs] = await Promise.all([
+      getSignedFileUrlsBatch(
+        "assignments-teacher",
+        assignments.map((a) => a.attachmentPath || "")
+      ),
+      !isTeacher
+        ? fetchRows("assignment_submissions", (q) => q.eq("student_uid", user.id))
+        : Promise.resolve([])
+    ]);
     const urlMap = new Map(assignments.map((a, idx) => [a.id, attachmentUrls[idx]]));
 
     let mySubMap = new Map();
     if (!isTeacher) {
-      const subs = await fetchRows("assignment_submissions", (q) => q.eq("student_uid", user.id));
       mySubMap = new Map(subs.map((s) => [s.assignmentId, s]));
     }
 

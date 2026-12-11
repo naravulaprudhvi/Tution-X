@@ -1,24 +1,36 @@
-import {createClient} from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js/+esm";
 import {loadPublicConfig, publicConfig} from "./supabaseConfig.js";
 
 let _client = null;
+let _clientPromise = null;
 
 export async function getSupabase() {
   if (_client) return _client;
-  const cfg = await loadPublicConfig();
-  if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
-    throw new Error(
-      "Supabase is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY in .env or frontend/assets/js/services/supabaseConfig.js."
-    );
-  }
-  _client = createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
-    auth: {
-      persistSession: true,
-      autoRefreshToken: true,
-      detectSessionInUrl: true
+  if (_clientPromise) return _clientPromise;
+  _clientPromise = (async () => {
+    const [{createClient}, cfg] = await Promise.all([
+      import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js/+esm"),
+      loadPublicConfig()
+    ]);
+    if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
+      throw new Error(
+        "Supabase is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY in .env or frontend/assets/js/services/supabaseConfig.js."
+      );
     }
-  });
-  return _client;
+    _client = createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true
+      }
+    });
+    return _client;
+  })();
+  try {
+    return await _clientPromise;
+  } catch (err) {
+    _clientPromise = null;
+    throw err;
+  }
 }
 
 export const esc = (s) =>

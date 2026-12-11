@@ -58,6 +58,25 @@ export function getFeeBalance(fee) {
   return {totalPaise, paidPaise, remainingPaise, pct};
 }
 
+let checkoutReady;
+function loadCheckout() {
+  if (typeof window.Razorpay === "function") return Promise.resolve();
+  if (checkoutReady) return checkoutReady;
+  checkoutReady = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    const fail = () => {
+      script.remove();
+      checkoutReady = null;
+      reject(new Error("Checkout could not load. Check your connection and try again."));
+    };
+    script.onload = () => typeof window.Razorpay === "function" ? resolve() : fail();
+    script.onerror = fail;
+    document.head.append(script);
+  });
+  return checkoutReady;
+}
+
 export async function openPaymentAmountDialog(fee, profile, onPaid, preferredMethod = "checkout", btn = null) {
   if (paymentInFlight) {
     toast("A payment session is already open.", "info");
@@ -195,14 +214,11 @@ export async function openRazorpayForFee(feeId, profile, onPaid, btn = null, amo
   }
 
   try {
+    await loadCheckout();
     const order = await callFn("createPaymentOrder", {
       feeId,
       ...(Number.isInteger(amountPaise) ? {amountPaise} : {})
     });
-    if (typeof window.Razorpay !== "function") {
-      throw new Error("Razorpay Checkout script failed to load. Check your connection.");
-    }
-
     const rzp = new window.Razorpay({
       key: order.keyId,
       amount: order.amountPaise,
