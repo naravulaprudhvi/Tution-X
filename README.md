@@ -4,7 +4,7 @@ Tuition centre management and learning system for **Classes 1–10** (Teacher an
 
 - **Frontend**: Plain HTML5, CSS3, ES Modules, Bootstrap 5 (no build step, strict CSP).
 - **Backend**: Firebase Auth, Cloud Firestore, Cloud Storage, Cloud Functions v2 (Node.js 22, region `asia-south1`), FCM.
-- **Integrations**: Jitsi Meet (live classes), Razorpay (Test Mode fees & HMAC verification).
+- **Integrations**: Google Meet (live classes), Razorpay (Test Mode fees & HMAC verification).
 
 ---
 
@@ -49,9 +49,9 @@ npm test
 Individual suites:
 - `npm run test:rules` — Firestore & Storage security rules (`@firebase/rules-unit-testing`)
 - `npm run test:functions:unit` — `createStudent` partial-failure Auth rollback unit tests
-- `npm run test:functions:emulator` — Auth (Email/Password, username seed accounts `student1` & `student2`, cross-student isolation, backend phone guards), rate limiting, student lifecycle, timetable clashes, attendance audit logs, assignments, quizzes/exams, Razorpay signature/webhook idempotency, fee reminders, Jitsi rooms, and chat.
+- Backend & API tests — Auth, RBAC, Google Meet validation & lifecycle, timetable clashes, attendance audit logs, assignments, quizzes/exams, Razorpay signature/webhook idempotency, fee/class reminders, and chat.
 
 ## Production Deployment Notes
 - Cloud Functions v2, daily Cloud Scheduler reminders (`sendFeeReminders`), Secret Manager, and GCS backups require the Firebase **Blaze** plan in production.
-- See [documentation/deployment.md](file:///c:/tution-x/documentation/deployment.md) for creating the first teacher, setting Razorpay secrets via `firebase functions:secrets:set`, configuring FCM, JaaS upgrade notes, and Firestore backup/restore procedures.
+- See [documentation/deployment.md](file:///c:/tution-x/documentation/deployment.md) for deployment setup, Razorpay webhook secrets, OneSignal Web Push, and Google Meet configuration (Method A manual Meet requires zero Google Cloud setup; Method B OAuth setup is optional).
 - Full technical docs live in `documentation/` ([architecture.md](file:///c:/tution-x/documentation/architecture.md), [database.md](file:///c:/tution-x/documentation/database.md), [security.md](file:///c:/tution-x/documentation/security.md), [api.md](file:///c:/tution-x/documentation/api.md), [android-guide.md](file:///c:/tution-x/documentation/android-guide.md)).

@@ -7,6 +7,7 @@ const authHandlers = require("./handlers/authHandlers");
 const academicsHandlers = require("./handlers/academicsHandlers");
 const paymentsHandlers = require("./handlers/paymentsHandlers");
 const commsHandlers = require("./handlers/commsHandlers");
+const liveClassHandlers = require("./handlers/liveClassHandlers");
 
 const RPC_MAP = {
   createStudent: authHandlers.createStudent,
@@ -30,8 +31,16 @@ const RPC_MAP = {
   checkPaymentQrStatus: paymentsHandlers.checkPaymentQrStatus,
   verifyPayment: paymentsHandlers.verifyPayment,
   triggerFeeReminders: paymentsHandlers.triggerFeeReminders,
-  createLiveClass: commsHandlers.createLiveClass,
-  updateLiveClassStatus: commsHandlers.updateLiveClassStatus,
+  createLiveClass: liveClassHandlers.createLiveClass,
+  updateLiveClass: liveClassHandlers.updateLiveClass,
+  updateLiveClassStatus: liveClassHandlers.updateLiveClassStatus,
+  requestJoinLiveClass: liveClassHandlers.requestJoinLiveClass,
+  sendLiveClassReminder: liveClassHandlers.sendLiveClassReminder,
+  getLiveClassAttendanceReport: liveClassHandlers.getLiveClassAttendanceReport,
+  verifyLiveClassAttendance: liveClassHandlers.verifyLiveClassAttendance,
+  getGoogleMeetConfigStatus: liveClassHandlers.getGoogleMeetConfigStatus,
+  startGoogleOAuth: liveClassHandlers.startGoogleOAuth,
+  disconnectGoogleAccount: liveClassHandlers.disconnectGoogleAccount,
   createAnnouncement: commsHandlers.createAnnouncement,
   sendChatMessage: commsHandlers.sendChatMessage,
   markConversationRead: commsHandlers.markConversationRead,
@@ -150,6 +159,33 @@ async function handleApiRequest(req, res) {
     }
     const result = await paymentsHandlers.runFeeReminders(undefined, "cron");
     sendJson(res, 200, {ok: true, data: result});
+    return;
+  }
+
+  if (pathname === "/api/cron/class-reminders") {
+    const authHdr = String(req.headers.authorization || "");
+    const token = authHdr.startsWith("Bearer ") ? authHdr.slice(7).trim() : "";
+    if (!config.CRON_SECRET || !safeTimingEqual(token, config.CRON_SECRET)) {
+      sendJson(res, 401, {ok: false, error: {code: "unauthenticated", message: "Invalid cron secret."}});
+      return;
+    }
+    const result = await liveClassHandlers.runClassRemindersCron();
+    sendJson(res, 200, {ok: true, data: result});
+    return;
+  }
+
+  if (pathname === "/api/oauth/google/callback" && req.method === "GET") {
+    const baseOrigin = String(config.APP_ORIGIN || "https://tution-x.vercel.app").replace(/\/$/, "");
+    try {
+      const outcome = await liveClassHandlers.handleGoogleOAuthCallback(url);
+      const statusParam = outcome.ok ? "connected" : `error&reason=${encodeURIComponent(outcome.reason || "oauth_failed")}`;
+      res.writeHead(302, {Location: `${baseOrigin}/dashboard.html?google_oauth=${statusParam}#live`});
+      res.end();
+    } catch (err) {
+      const msg = encodeURIComponent(err instanceof AppError ? err.code : "oauth_error");
+      res.writeHead(302, {Location: `${baseOrigin}/dashboard.html?google_oauth=error&reason=${msg}#live`});
+      res.end();
+    }
     return;
   }
 

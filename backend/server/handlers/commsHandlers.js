@@ -5,104 +5,11 @@ const {
   isPlainObject,
   notifyClass,
   parseClassId,
-  parseTimestampMs,
   requireActiveTeacher,
   sendUserNotifications
 } = require("../common");
 const {getSupabaseAdmin} = require("../supabaseAdmin");
-
-async function createLiveClass(req, body) {
-  const {uid, profile} = await requireActiveTeacher(req);
-  if (!isPlainObject(body)) throw new AppError(400, "invalid-argument", "Invalid request payload.");
-
-  const {classId, subjectId, subjectName, title, scheduledAt, durationMinutes} = body;
-  const c = parseClassId(classId);
-  if (c === null) throw new AppError(400, "invalid-argument", "Class must be 1-10.");
-
-  const cleanTitle = typeof title === "string" ? title.trim() : "";
-  if (cleanTitle.length < 2 || cleanTitle.length > 120) {
-    throw new AppError(400, "invalid-argument", "Title must be 2-120 characters.");
-  }
-
-  const schedMs = parseTimestampMs(scheduledAt);
-  if (schedMs === null) throw new AppError(400, "invalid-argument", "Valid scheduled date/time required.");
-
-  const dur = Number(durationMinutes || 45);
-  if (!Number.isInteger(dur) || dur < 10 || dur > 180) {
-    throw new AppError(400, "invalid-argument", "Duration must be 10-180 minutes.");
-  }
-
-  const id = crypto.randomBytes(12).toString("hex");
-  const roomName = `tutionx-${crypto.randomBytes(16).toString("hex")}`;
-  const joinUrl = `https://meet.jit.si/${roomName}`;
-
-  const supabase = getSupabaseAdmin();
-  const {error} = await supabase.from("live_classes").insert({
-    id,
-    class_id: c,
-    subject_id: typeof subjectId === "string" ? subjectId.trim().slice(0, 128) : "",
-    subject_name: typeof subjectName === "string" ? subjectName.trim().slice(0, 60) : "",
-    title: cleanTitle,
-    scheduled_at: new Date(schedMs).toISOString(),
-    duration_minutes: dur,
-    room_name: roomName,
-    join_url: joinUrl,
-    status: "scheduled",
-    teacher_uid: uid,
-    teacher_name: profile.name || "Teacher"
-  });
-  if (error) throw new AppError(500, "internal", "Could not create live class.");
-
-  await notifyClass({
-    classId: c,
-    type: "live_class",
-    title: `Live class scheduled: ${cleanTitle}`,
-    body: `Class ${c} at ${new Date(schedMs).toLocaleString("en-IN", {timeZone: "Asia/Kolkata"})}.`,
-    linkHash: "#live",
-    eventKey: `live_sched_${id}`
-  });
-
-  return {ok: true, liveClassId: id, roomName, joinUrl};
-}
-
-async function updateLiveClassStatus(req, body) {
-  await requireActiveTeacher(req);
-  if (!isPlainObject(body)) throw new AppError(400, "invalid-argument", "Invalid payload.");
-
-  const {liveClassId, status} = body;
-  if (typeof liveClassId !== "string" || !liveClassId.trim() || !["scheduled", "live", "ended"].includes(status)) {
-    throw new AppError(400, "invalid-argument", "Valid liveClassId and status required.");
-  }
-
-  const supabase = getSupabaseAdmin();
-  const {data: existing, error: readError} = await supabase.from("live_classes").select("*").eq("id", liveClassId.trim()).maybeSingle();
-  if (readError) throw new AppError(500, "internal", "Could not load class status.");
-  if (!existing) throw new AppError(404, "not-found", "Live class not found.");
-  if (existing.status === status) return {ok: true, status};
-  if (existing.status === "ended") throw new AppError(409, "failed-precondition", "This class has ended.");
-
-  const updates = {status};
-  if (status === "live") updates.started_at = new Date().toISOString();
-  if (status === "ended") updates.ended_at = new Date().toISOString();
-
-  const {data: changed, error} = await supabase.from("live_classes").update(updates)
-    .eq("id", existing.id).eq("status", existing.status).select("id").maybeSingle();
-  if (error) throw new AppError(500, "internal", "Could not save class status.");
-  if (!changed) throw new AppError(409, "failed-precondition", "Class status changed. Refresh and try again.");
-
-  if (status === "live") {
-    await notifyClass({
-      classId: existing.class_id,
-      type: "live_class_started",
-      title: `Live now: ${existing.title}`,
-      body: "Your teacher started the live class. Join now.",
-      linkHash: "#live",
-      eventKey: `live_start_${existing.id}`
-    });
-  }
-
-  return {ok: true, status};
-}
+const liveClassHandlers = require("./liveClassHandlers");
 
 async function createAnnouncement(req, body) {
   const {uid, profile} = await requireActiveTeacher(req);
@@ -300,8 +207,7 @@ async function updateNotificationPreferences(req, body) {
 }
 
 module.exports = {
-  createLiveClass,
-  updateLiveClassStatus,
+  ...liveClassHandlers,
   createAnnouncement,
   sendChatMessage,
   markConversationRead,

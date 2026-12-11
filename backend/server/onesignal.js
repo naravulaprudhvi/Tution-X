@@ -18,7 +18,12 @@ const PREF_COL_BY_TYPE = {
   chat: "chat_messages",
   timetable: "timetable_changes",
   live_class: "timetable_changes",
-  live_class_started: "timetable_changes"
+  live_class_scheduled: "timetable_changes",
+  live_class_starting_soon: "timetable_changes",
+  live_class_reminder: "timetable_changes",
+  live_class_started: "timetable_changes",
+  live_class_rescheduled: "timetable_changes",
+  live_class_cancelled: "timetable_changes"
 };
 
 /**

@@ -37,8 +37,12 @@ Schema source: [supabase/migrations/001_schema.sql](../supabase/migrations/001_s
 - **`fee_payments`** (`id = razorpayPaymentId | offline_{feeId}`, `fee_id`, `amount_paise`, `method`, `receipt_number`, `refund_status`, `refunded_paise`)
 - **`fee_refunds`**, **`payment_failures`**, **`fee_reminders`** (`id = {feeId}_{type}_{YYYY-MM-DD}`), **`razorpay_events`** (webhook event idempotency log; server-only).
 
-### 8. Live Classes, Announcements, Chat & Notifications
-- **`live_classes`** (`id`, `class_id`, `room_name`, `join_url`, `status`)
+### 8. Live Classes (Google Meet), Announcements, Chat & Notifications
+- **`live_classes`** (`id`, `class_id`, `subject_name`, `title`, `description`, `scheduled_at`, `end_at`, `duration_minutes`, `meeting_provider`, `status` `scheduled|starting_soon|live|completed|ended|cancelled`) — Keeps public `join_url` blank for new sessions so students cannot inspect Meet links prior to `live`.
+- **`live_class_links`** (`live_class_id PK`, `meeting_url`, `meeting_code`, `created_by`) — **Teacher-only RLS** (`is_active_teacher()`); students obtain validated Meet URLs exclusively via `requestJoinLiveClass` RPC when `status = 'live'`.
+- **`live_class_attendance`** (`live_class_id`, `student_uid`, `join_clicked_at`, `click_count`, `attendance_status` `attendance_pending|verified_present|absent`, `verified_by`, `synced_date`) — Records student join clicks as pending until teacher verification.
+- **`teacher_integrations`** (`teacher_uid`, `provider` `google_meet`, `google_email`, `encrypted_access_token`, `encrypted_refresh_token`, `status`) — **Service-role only** (RLS enabled, `anon`/`authenticated` revoked; stores AES-256-GCM encrypted OAuth tokens).
+- **`class_reminders`** (`live_class_id`, `reminder_type` `15m|5m|starting_soon|live_now|cancelled`, `sent_at`) — Prevents duplicate reminder notifications.
 - **`announcements`** (`id`, `target_class_id` `all` or `1..10`, `title`, `body`)
 - **`conversations`** (`id = {teacher_uid}_{student_uid}`) & **`messages`** (`conversation_id`, `sender_uid`, `text`)
 - **`notifications`** (`user_id`, `type`, `title`, `body`, `link_hash`, `event_key UNIQUE`, `read`)

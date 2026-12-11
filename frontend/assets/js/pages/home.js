@@ -272,31 +272,33 @@ async function studentDetails({profile, user}) {
 }
 
 function classCard(session, teacher, now, stale = false) {
-  const {start, end, live, waiting, url, joinWindow} = sessionState(session, now);
+  const {start, end, live, startingSoon, cancelled, waiting} = sessionState(session, now);
   const minutes = Math.ceil((start - now) / 60000);
   const status = stale
     ? "Checking class status"
     : live
       ? "Live now"
-      : waiting
-        ? teacher
-          ? "Ready to start"
-          : "Waiting for teacher"
-        : joinWindow
-          ? "Opening soon"
-          : "Next class";
+      : cancelled
+        ? "Cancelled"
+        : startingSoon
+          ? "Starting soon"
+          : waiting
+            ? teacher
+              ? "Ready to start"
+              : "Waiting for teacher"
+            : "Next class";
 
   const statusClass = stale
     ? "is-scheduled"
     : live
       ? "is-live"
-      : waiting || joinWindow
+      : startingSoon || waiting
         ? "is-waiting"
         : "is-scheduled";
   const statusIcon =
     live && !stale
       ? '<span class="tx-live-dot" aria-hidden="true"></span>'
-      : icon(stale ? "arrow-repeat" : waiting || joinWindow ? "hourglass-split" : "calendar-event");
+      : icon(stale ? "arrow-repeat" : startingSoon || waiting ? "hourglass-split" : "calendar-event");
 
   let action = "";
   let helperNote = "";
@@ -304,15 +306,18 @@ function classCard(session, teacher, now, stale = false) {
     action = `<button type="button" class="btn btn-mark" disabled>Checking class status…</button>`;
     helperNote = "Confirming whether this class is currently live.";
   } else if (teacher && !live) {
-    action = `<button type="button" class="btn btn-mark tx-btn-video btn-live-status" data-status="live" data-id="${esc(session.id)}">Start class</button>`;
-  } else if (joinWindow && url) {
-    const label = teacher ? "Open Jitsi" : live ? "Join class" : "Open Jitsi room";
-    action = `<a class="btn btn-mark tx-btn-video" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
-    if (!live && !teacher) {
-      helperNote = waiting
-        ? "Your teacher has not marked this class live yet. Jitsi waits until the teacher joins as moderator."
-        : "Room opens up to 15 minutes early; Jitsi waits until your teacher starts as moderator.";
-    }
+    action =
+      `<button type="button" class="btn btn-mark tx-btn-video btn-live-status" data-status="live" data-id="${esc(session.id)}">Start class</button>` +
+      `<button type="button" class="btn btn-outline-light tx-end-btn btn-join-live" data-id="${esc(session.id)}">Open Google Meet</button>`;
+  } else if (teacher && live) {
+    action = `<button type="button" class="btn btn-mark tx-btn-video btn-join-live" data-id="${esc(session.id)}">Open Google Meet</button>`;
+  } else if (!teacher && live) {
+    action = `<button type="button" class="btn btn-mark tx-btn-video btn-join-live" data-id="${esc(session.id)}">Join class</button>`;
+  } else if (!teacher && (startingSoon || waiting)) {
+    action = '<a class="btn btn-mark tx-btn-cal" href="#live">Check live classes</a>';
+    helperNote = startingSoon
+      ? "Your teacher is opening Google Meet now. Join will unlock as soon as class starts."
+      : "Your teacher has not started this Google Meet class yet.";
   } else {
     action = '<a class="btn btn-mark tx-btn-cal" href="#timetable">View timetable</a>';
   }
@@ -336,9 +341,8 @@ function classCard(session, teacher, now, stale = false) {
     `<span>${icon("clock")} ${esc(timeRange)}</span>` +
     `${teacher ? `<span>${icon("mortarboard")} Class ${esc(session.classId)}</span>` : ""}` +
     `</div>` +
-    `${!stale && joinWindow && !url ? `<p class="board-note">${icon("exclamation-circle")} Meeting link unavailable. ${teacher ? "Check the session in Online classes." : "Ask your teacher for help."}</p>` : ""}` +
     `${helperNote ? `<p class="board-note">${esc(helperNote)}</p>` : ""}` +
-    `${!stale && teacher && live && url ? `<p class="board-note">${esc(hostInstructions)}</p>` : ""}` +
+    `${!stale && teacher && live ? `<p class="board-note">${esc(hostInstructions)}</p>` : ""}` +
     `</div>` +
     `<div class="board-actions">${action}${endAction}</div>` +
     `</section>`
@@ -367,12 +371,14 @@ function timetableFallback(slots, now) {
 
 export function renderSessions(rows, teacher, now = Date.now(), slots = [], {stale = false} = {}) {
   const live = rows.find((s) => s.status === "live");
-  const scheduled = rows.filter((s) => s.status === "scheduled" && !sessionState(s, now).expired);
-  const waiting = !live && scheduled.find((s) => sessionState(s, now).waiting);
+  const scheduled = rows.filter((s) => (s.status === "scheduled" || s.status === "starting_soon") && !sessionState(s, now).expired);
+  const startingSoon = !live && scheduled.find((s) => s.status === "starting_soon");
+  const waiting = !live && !startingSoon && scheduled.find((s) => sessionState(s, now).waiting);
   const next = scheduled.find((s) => sessionState(s, now).start > now);
-  const current = live || waiting || next;
+  const current = live || startingSoon || waiting || next;
   const upcoming = current === next ? scheduled.find((s) => s !== next && sessionState(s, now).start > now) : next;
-  const ended = rows.some((s) => s.status === "ended");
+  const ended = rows.some((s) => s.status === "completed" || s.status === "ended");
+  const cancelledOnly = !current && !ended && rows.some((s) => s.status === "cancelled");
   const scheduleLink = `<a class="home-link" href="#live">Online classes ${icon("arrow-right")}</a>`;
   const nextInfo = upcoming
     ? `<strong>${esc(upcoming.subjectName)} &middot; ${esc(upcoming.title)}</strong><span>${esc(formatRelativeDay(Date.parse(upcoming.scheduledAt), now))} &middot; ${esc(timeFormat.format(Date.parse(upcoming.scheduledAt)))}${countdown(upcoming, now)}</span>`
@@ -388,13 +394,15 @@ export function renderSessions(rows, teacher, now = Date.now(), slots = [], {sta
       `<section class="class-board board-empty is-empty">` +
       `<div class="board-main">` +
       `<div class="board-status">${icon("calendar3")} <span>Online classes</span></div>` +
-      `<h2>${ended ? "Class ended" : "No upcoming online class"}</h2>` +
+      `<h2>${ended ? "Class ended" : cancelledOnly ? "Class cancelled" : "No upcoming online class"}</h2>` +
       `<p class="board-note">${
         ended
           ? teacher
             ? "Today's online class has finished. Schedule your next class or check submissions."
             : "Today's online class has finished. Check your timetable or open Study notes."
-          : "No online class is scheduled right now."
+          : cancelledOnly
+            ? "Your recent scheduled class was cancelled by your teacher."
+            : "No online class is scheduled right now."
       }</p>` +
       `</div>` +
       `<div class="board-actions">${emptyBtn}</div>` +
@@ -463,7 +471,7 @@ export const homePage = {
         );
         replacement?.focus({preventScroll: true});
       }
-      if (teacher && !stalePreview) livePage.wireSessionActions(section, navigate);
+      if (!stalePreview) livePage.wireSessionActions(section, navigate);
     }
 
     if (rows) paint();

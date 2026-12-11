@@ -76,7 +76,7 @@ function createMemorySupabase(initialTables = {}, initialUsers = {}) {
         const inserted = [];
         for (const item of items) {
           const row = clone(item);
-          if (!row.id && tableName !== "quiz_keys" && tableName !== "notification_preferences" && tableName !== "parent_children") {
+          if (!row.id && tableName !== "quiz_keys" && tableName !== "notification_preferences" && tableName !== "parent_children" && tableName !== "live_class_links") {
             row.id = genId();
           }
           if (row.id && list.some((r) => r.id === row.id)) {
@@ -98,17 +98,27 @@ function createMemorySupabase(initialTables = {}, initialUsers = {}) {
         const items = Array.isArray(payload) ? payload : [payload];
         const result = [];
         const conflictCol = upsertOpts?.onConflict;
+        const conflictCols = conflictCol ? String(conflictCol).split(",").map((c) => c.trim()).filter(Boolean) : null;
         for (const item of items) {
           const row = clone(item);
-          const pkCol = conflictCol || (tableName === "quiz_keys" ? "quiz_id" : tableName === "notification_preferences" ? "user_id" : "id");
-          const idx = row[pkCol] ? list.findIndex((r) => r[pkCol] === row[pkCol]) : -1;
+          const pkCols = conflictCols || [
+            tableName === "quiz_keys"
+              ? "quiz_id"
+              : tableName === "notification_preferences"
+                ? "user_id"
+                : tableName === "live_class_links"
+                  ? "live_class_id"
+                  : "id"
+          ];
+          const hasKeys = pkCols.every((c) => row[c] !== undefined && row[c] !== null && row[c] !== "");
+          const idx = hasKeys ? list.findIndex((r) => pkCols.every((c) => r[c] === row[c])) : -1;
           if (idx >= 0) {
             if (!upsertOpts?.ignoreDuplicates) {
               list[idx] = {...list[idx], ...row};
               result.push(clone(list[idx]));
             }
           } else {
-            if (!row.id && tableName !== "quiz_keys" && tableName !== "notification_preferences" && tableName !== "parent_children") {
+            if (!row.id && tableName !== "quiz_keys" && tableName !== "notification_preferences" && tableName !== "parent_children" && tableName !== "live_class_links") {
               row.id = genId();
             }
             if (!row.created_at) row.created_at = new Date().toISOString();

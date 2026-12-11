@@ -68,7 +68,7 @@ const ROUTE_SUBTITLES = {
     materials: "Upload study notes and manage recorded class videos",
     assignments: "Create homework tasks and evaluate student submissions",
     quizzes: "Manage MCQ quizzes, online exams, and published results",
-    live: "Schedule and start Jitsi live classroom sessions",
+    live: "Schedule, manage, and start Google Meet live classroom sessions",
     fees: "Create student fees, record payments, and send reminders",
     reports: "Class-wide attendance, quiz, exam, and assignment progress",
     chat: "Direct messaging with students",

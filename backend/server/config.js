@@ -35,5 +35,9 @@ module.exports = {
   RAZORPAY_KEY_SECRET: (process.env.RAZORPAY_KEY_SECRET || "").trim(),
   RAZORPAY_WEBHOOK_SECRET: (process.env.RAZORPAY_WEBHOOK_SECRET || "").trim(),
   CRON_SECRET: (process.env.CRON_SECRET || "").trim(),
-  APP_ORIGIN: (process.env.APP_ORIGIN || "https://tution-x.vercel.app").trim()
+  APP_ORIGIN: (process.env.APP_ORIGIN || "https://tution-x.vercel.app").trim(),
+  GOOGLE_CLIENT_ID: (process.env.GOOGLE_CLIENT_ID || "").trim(),
+  GOOGLE_CLIENT_SECRET: (process.env.GOOGLE_CLIENT_SECRET || "").trim(),
+  GOOGLE_REDIRECT_URI: (process.env.GOOGLE_REDIRECT_URI || "").trim(),
+  GOOGLE_TOKEN_ENCRYPTION_KEY: (process.env.GOOGLE_TOKEN_ENCRYPTION_KEY || "").trim()
 };
